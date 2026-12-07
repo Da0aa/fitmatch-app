@@ -3,15 +3,15 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  View,
+  View
 } from "react-native";
 
 import { supabase } from "../lib/supabase";
@@ -21,15 +21,48 @@ export default function AuthScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [messageVisible, setMessageVisible] = useState(false);
+  const [messageTitle, setMessageTitle] = useState("");
+  const [messageText, setMessageText] = useState("");
+  const [messageType, setMessageType] = useState<
+    "success" | "error" | "warning"
+  >("warning");
+
+  const [onMessageClose, setOnMessageClose] = useState<(() => void) | null>(
+    null,
+  );
   const router = useRouter();
 
   // Notifikasi Web dan Mobile
-  const showMessage = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      window.alert(`${title}\n\n${message}`);
+  const showMessage = (
+    title: string,
+    message: string,
+    onClose?: () => void,
+  ) => {
+    setMessageTitle(title);
+    setMessageText(message);
+
+    const lowerTitle = title.toLowerCase();
+
+    if (lowerTitle.includes("berhasil")) {
+      setMessageType("success");
+    } else if (lowerTitle.includes("gagal")) {
+      setMessageType("error");
     } else {
-      Alert.alert(title, message);
+      setMessageType("warning");
     }
+
+    setOnMessageClose(() => onClose ?? null);
+    setMessageVisible(true);
+  };
+
+  const closeMessage = () => {
+    setMessageVisible(false);
+
+    const callback = onMessageClose;
+    setOnMessageClose(null);
+
+    callback?.();
   };
 
   // Proses Login dan Register
@@ -194,6 +227,58 @@ export default function AuthScreen() {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+      <Modal
+        visible={messageVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeMessage}
+      >
+        <View style={styles.messageOverlay}>
+          <View style={styles.messageCard}>
+            <View
+              style={[
+                styles.messageIcon,
+                {
+                  backgroundColor:
+                    messageType === "success"
+                      ? "#DCFCE7"
+                      : messageType === "error"
+                        ? "#FEE2E2"
+                        : "#FEF3C7",
+                },
+              ]}
+            >
+              <Ionicons
+                name={
+                  messageType === "success"
+                    ? "checkmark-circle"
+                    : messageType === "error"
+                      ? "close-circle"
+                      : "alert-circle"
+                }
+                size={42}
+                color={
+                  messageType === "success"
+                    ? "#16A34A"
+                    : messageType === "error"
+                      ? "#DC2626"
+                      : "#D97706"
+                }
+              />
+            </View>
+
+            <Text style={styles.messageTitle}>{messageTitle}</Text>
+            <Text style={styles.messageText}>{messageText}</Text>
+
+            <TouchableOpacity
+              style={styles.messageButton}
+              onPress={closeMessage}
+            >
+              <Text style={styles.messageButtonText}>Mengerti</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -276,5 +361,62 @@ const styles = StyleSheet.create({
   toggleText: {
     fontSize: 14,
     color: "#64748B",
+  },
+
+  messageOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+
+  messageCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 28,
+    alignItems: "center",
+    elevation: 10,
+  },
+
+  messageIcon: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+
+  messageTitle: {
+    fontSize: 21,
+    fontWeight: "800",
+    color: "#1E3A8A",
+    textAlign: "center",
+    marginBottom: 10,
+  },
+
+  messageText: {
+    fontSize: 14,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 24,
+  },
+
+  messageButton: {
+    width: "100%",
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+
+  messageButtonText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
   },
 });

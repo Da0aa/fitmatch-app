@@ -1,7 +1,8 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import * as ImagePicker from "expo-image-picker";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as DocumentPicker from "expo-document-picker";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -23,6 +24,20 @@ import { useWardrobe, WardrobeItem } from "../context/WardrobeContext";
 export default function WardrobeScreen() {
   const router = useRouter();
 
+  const cameraRef = useRef<CameraView>(null);
+
+  const [webCameraStream, setWebCameraStream] = useState<MediaStream | null>(
+    null,
+  );
+
+  const webVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+
+  const [isCameraVisible, setIsCameraVisible] = useState(false);
+  const [cameraMode, setCameraMode] = useState<"add" | "edit">("add");
+  const [isTakingPhoto, setIsTakingPhoto] = useState(false);
+
   const { user, isLoading } = useAuth();
 
   const { wardrobeItems, addItem, updateItem, removeItem } = useWardrobe();
@@ -42,11 +57,24 @@ export default function WardrobeScreen() {
   const [isEditModalVisible, setIsEditModalVisible] = useState(false);
   const [isCategoryModalVisible, setIsCategoryModalVisible] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isWebImageSourceVisible, setIsWebImageSourceVisible] = useState(false);
 
   // FORM TAMBAH
   const [newItemName, setNewItemName] = useState("");
   const [newItemCategory, setNewItemCategory] = useState("Tops");
   const [newItemImageUri, setNewItemImageUri] = useState<string | null>(null);
+
+  const [cameraFacing, setCameraFacing] = useState<"back" | "front">("back");
+  const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === "web" && webVideoRef.current && webCameraStream) {
+      webVideoRef.current.srcObject = webCameraStream;
+      webVideoRef.current.play().catch((error) => {
+        console.log("Video Preview Error:", error);
+      });
+    }
+  }, [webCameraStream, isCameraVisible]);
 
   // FORM EDIT
   const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null);
@@ -56,12 +84,28 @@ export default function WardrobeScreen() {
 
   const [newCategoryName, setNewCategoryName] = useState("");
 
+  const [alertVisible, setAlertVisible] = useState(false);
+  const [alertTitle, setAlertTitle] = useState("");
+  const [alertMessage, setAlertMessage] = useState("");
+  const [alertType, setAlertType] = useState<"success" | "error" | "warning">(
+    "warning",
+  );
+
   const showAlert = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      window.alert(`${title}\n\n${message}`);
+    setAlertTitle(title);
+    setAlertMessage(message);
+
+    const lowerTitle = title.toLowerCase();
+
+    if (lowerTitle.includes("berhasil")) {
+      setAlertType("success");
+    } else if (lowerTitle.includes("gagal") || lowerTitle.includes("error")) {
+      setAlertType("error");
     } else {
-      Alert.alert(title, message);
+      setAlertType("warning");
     }
+
+    setAlertVisible(true);
   };
 
   const confirmDelete = (
@@ -81,25 +125,163 @@ export default function WardrobeScreen() {
     }
   };
 
-  // MEMILIH FOTO
-  const pickImage = async (mode: "add" | "edit") => {
-    try {
-      const { status } =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
+  // MEMBUKA KAMERA
 
-      if (status !== "granted") {
-        showAlert("Izin Ditolak", "Izinkan akses galeri untuk memilih foto.");
+  const openWebCamera = async (mode: "add" | "edit") => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showAlert(
+          "Kamera Tidak Tersedia",
+          "Browser membutuhkan HTTPS atau localhost untuk mengakses kamera.",
+        );
         return;
       }
 
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [4, 5],
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: cameraFacing === "front" ? "user" : "environment",
+        },
+        audio: false,
+      });
+
+      setCameraMode(mode);
+      setWebCameraStream(stream);
+      setCapturedPhotoUri(null);
+
+      if (mode === "add") {
+        setIsAddModalVisible(false);
+      } else {
+        setIsEditModalVisible(false);
+      }
+
+      setIsCameraVisible(true);
+    } catch (error) {
+      console.log("Web Camera Error:", error);
+      showAlert(
+        "Gagal Membuka Kamera",
+        "Periksa izin kamera di Microsoft Edge dan pastikan kamera tidak sedang digunakan aplikasi lain.",
+      );
+    }
+  };
+
+  const openCamera = async (mode: "add" | "edit") => {
+    try {
+      let permission = cameraPermission;
+
+      if (!permission?.granted) {
+        permission = await requestCameraPermission();
+      }
+
+      if (!permission.granted) {
+        showAlert("Izin Ditolak", "Akses kamera diperlukan.");
+        return;
+      }
+
+      if (mode === "add") {
+        setIsAddModalVisible(false);
+      } else {
+        setIsEditModalVisible(false);
+      }
+
+      setCameraMode(mode);
+      setCapturedPhotoUri(null);
+      setCameraFacing("back");
+
+      setTimeout(() => setIsCameraVisible(true), 400);
+    } catch (error) {
+      showAlert("Gagal", "Tidak dapat membuka kamera.");
+    }
+  };
+
+  // MENGAMBIL FOTO
+  const takePhoto = async () => {
+    if (isTakingPhoto) return;
+
+    try {
+      setIsTakingPhoto(true);
+
+      if (Platform.OS === "web") {
+        const video = webVideoRef.current;
+
+        if (!video || !video.videoWidth) {
+          showAlert("Gagal", "Kamera belum siap.");
+          return;
+        }
+
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        const context = canvas.getContext("2d");
+
+        if (!context) {
+          showAlert("Gagal", "Tidak dapat memproses foto.");
+          return;
+        }
+
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        setCapturedPhotoUri(canvas.toDataURL("image/jpeg", 0.85));
+        return;
+      }
+
+      if (!cameraRef.current) return;
+
+      const photo = await cameraRef.current.takePictureAsync({
         quality: 0.8,
       });
 
-      if (!result.canceled) {
+      if (photo?.uri) {
+        setCapturedPhotoUri(photo.uri);
+      }
+    } catch (error) {
+      showAlert("Gagal", "Tidak dapat mengambil foto.");
+    } finally {
+      setIsTakingPhoto(false);
+    }
+  };
+
+  // MENGULANG FOTO
+  const retakePhoto = () => {
+    setCapturedPhotoUri(null);
+  };
+
+  // MENGGUNAKAN FOTO
+  // MENGGUNAKAN FOTO
+  const useCapturedPhoto = () => {
+    if (!capturedPhotoUri) return;
+
+    const selectedPhoto = capturedPhotoUri;
+    const selectedMode = cameraMode;
+
+    if (selectedMode === "add") {
+      setNewItemImageUri(selectedPhoto);
+    } else {
+      setEditItemImageUri(selectedPhoto);
+    }
+
+    setCapturedPhotoUri(null);
+    setIsCameraVisible(false);
+
+    setTimeout(() => {
+      if (selectedMode === "add") {
+        setIsAddModalVisible(true);
+      } else {
+        setIsEditModalVisible(true);
+      }
+    }, 400);
+  };
+
+  // MEMILIH FILE GAMBAR
+  const pickDocument = async (mode: "add" | "edit") => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["image/*"],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+
+      if (!result.canceled && result.assets.length > 0) {
         const uri = result.assets[0].uri;
 
         if (mode === "add") {
@@ -109,8 +291,32 @@ export default function WardrobeScreen() {
         }
       }
     } catch (error) {
-      showAlert("Gagal", "Tidak dapat membuka galeri.");
+      showAlert("Gagal", "Tidak dapat memilih file gambar.");
     }
+  };
+
+  // MEMILIH SUMBER FOTO
+  const showImageSourceOptions = (mode: "add" | "edit") => {
+    if (Platform.OS === "web") {
+      setCameraMode(mode);
+      setIsWebImageSourceVisible(true);
+      return;
+    }
+
+    Alert.alert("Pilih Foto", "Pilih sumber foto pakaian:", [
+      {
+        text: "Ambil Foto",
+        onPress: () => openCamera(mode),
+      },
+      {
+        text: "Pilih File",
+        onPress: () => pickDocument(mode),
+      },
+      {
+        text: "Batal",
+        style: "cancel",
+      },
+    ]);
   };
 
   // FILTER DATA
@@ -270,7 +476,10 @@ export default function WardrobeScreen() {
 
   // KOMPONEN FORM FOTO
   const renderImagePicker = (imageUri: string | null, mode: "add" | "edit") => (
-    <TouchableOpacity style={styles.uploadBox} onPress={() => pickImage(mode)}>
+    <TouchableOpacity
+      style={styles.uploadBox}
+      onPress={() => showImageSourceOptions(mode)}
+    >
       {imageUri ? (
         <Image
           source={{ uri: imageUri }}
@@ -279,9 +488,9 @@ export default function WardrobeScreen() {
         />
       ) : (
         <>
-          <Ionicons name="image-outline" size={32} color="#94A3B8" />
+          <Ionicons name="camera-outline" size={32} color="#94A3B8" />
           <Text style={styles.uploadText}>Pilih Foto</Text>
-          <Text style={styles.uploadSubText}>dari Galeri</Text>
+          <Text style={styles.uploadSubText}>Kamera / File</Text>
         </>
       )}
     </TouchableOpacity>
@@ -661,6 +870,262 @@ export default function WardrobeScreen() {
                 <Text style={styles.saveBtnText}>Tambah</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL PILIH SUMBER FOTO WEB */}
+      <Modal
+        visible={isWebImageSourceVisible}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setIsWebImageSourceVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { maxWidth: 350 }]}>
+            <Text style={styles.modalTitle}>Pilih Foto</Text>
+
+            <TouchableOpacity
+              style={[styles.saveBtn, { marginTop: 20 }]}
+              onPress={() => {
+                setIsWebImageSourceVisible(false);
+                openWebCamera(cameraMode);
+              }}
+            >
+              <Text style={styles.saveBtnText}>Ambil Foto</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.saveBtn, { marginTop: 12 }]}
+              onPress={() => {
+                setIsWebImageSourceVisible(false);
+
+                const input = document.createElement("input");
+                input.type = "file";
+                input.accept = "image/*";
+
+                input.onchange = (event) => {
+                  const file = (event.target as HTMLInputElement).files?.[0];
+
+                  if (file) {
+                    const uri = URL.createObjectURL(file);
+
+                    if (cameraMode === "add") {
+                      setNewItemImageUri(uri);
+                    } else {
+                      setEditItemImageUri(uri);
+                    }
+                  }
+                };
+
+                input.click();
+              }}
+            >
+              <Text style={styles.saveBtnText}>Pilih File</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.cancelBtn, { marginTop: 12 }]}
+              onPress={() => setIsWebImageSourceVisible(false)}
+            >
+              <Text style={styles.cancelBtnText}>Batal</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL KAMERA */}
+
+      {/* TAMPILAN KAMERA */}
+      {isCameraVisible && (
+        <View
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 999,
+            elevation: 999,
+            backgroundColor: "#000000",
+          }}
+        >
+          {capturedPhotoUri ? (
+            <Image
+              source={{ uri: capturedPhotoUri }}
+              style={{ flex: 1 }}
+              resizeMode="contain"
+            />
+          ) : Platform.OS === "web" ? (
+            <video
+              ref={webVideoRef}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+              }}
+            />
+          ) : (
+            <CameraView
+              ref={cameraRef}
+              style={{ flex: 1 }}
+              facing={cameraFacing}
+              onCameraReady={() => console.log("KAMERA SIAP")}
+              onMountError={(error) =>
+                console.log("KAMERA ERROR:", error.message)
+              }
+            />
+          )}
+
+          {/* GANTI KAMERA */}
+          {!capturedPhotoUri && (
+            <TouchableOpacity
+              onPress={() =>
+                setCameraFacing((current) =>
+                  current === "back" ? "front" : "back",
+                )
+              }
+              style={{
+                position: "absolute",
+                top: 50,
+                right: 20,
+                backgroundColor: "#FFFFFF",
+                padding: 12,
+                borderRadius: 30,
+              }}
+            >
+              <Ionicons name="camera-reverse" size={26} color="#1E3A8A" />
+            </TouchableOpacity>
+          )}
+
+          {/* TOMBOL BAWAH */}
+          <View
+            style={{
+              position: "absolute",
+              bottom: 40,
+              left: 0,
+              right: 0,
+              flexDirection: "row",
+              justifyContent: "space-around",
+              alignItems: "center",
+            }}
+          >
+            <TouchableOpacity
+              onPress={() => {
+                setIsCameraVisible(false);
+                setCapturedPhotoUri(null);
+              }}
+              style={{
+                backgroundColor: "#FFFFFF",
+                padding: 14,
+                borderRadius: 30,
+              }}
+            >
+              <Text style={{ color: "#1E3A8A" }}>Batal</Text>
+            </TouchableOpacity>
+
+            {capturedPhotoUri ? (
+              <>
+                <TouchableOpacity
+                  onPress={retakePhoto}
+                  style={{
+                    backgroundColor: "#FFFFFF",
+                    padding: 14,
+                    borderRadius: 30,
+                  }}
+                >
+                  <Text style={{ color: "#1E3A8A" }}>Ulangi</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={useCapturedPhoto}
+                  style={{
+                    backgroundColor: "#2563EB",
+                    padding: 14,
+                    borderRadius: 30,
+                  }}
+                >
+                  <Text style={{ color: "#FFFFFF" }}>Gunakan Foto</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <TouchableOpacity
+                onPress={takePhoto}
+                disabled={isTakingPhoto}
+                style={{
+                  width: 70,
+                  height: 70,
+                  borderRadius: 35,
+                  backgroundColor: "#FFFFFF",
+                  borderWidth: 5,
+                  borderColor: "#2563EB",
+                  justifyContent: "center",
+                  alignItems: "center",
+                }}
+              >
+                {isTakingPhoto ? (
+                  <ActivityIndicator color="#2563EB" />
+                ) : (
+                  <Ionicons name="camera" size={30} color="#1E3A8A" />
+                )}
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      <Modal
+        visible={alertVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAlertVisible(false)}
+      >
+        <View style={styles.alertOverlay}>
+          <View style={styles.alertCard}>
+            <View
+              style={[
+                styles.alertIcon,
+                {
+                  backgroundColor:
+                    alertType === "success"
+                      ? "#DCFCE7"
+                      : alertType === "error"
+                        ? "#FEE2E2"
+                        : "#FEF3C7",
+                },
+              ]}
+            >
+              <Ionicons
+                name={
+                  alertType === "success"
+                    ? "checkmark-circle"
+                    : alertType === "error"
+                      ? "close-circle"
+                      : "alert-circle"
+                }
+                size={42}
+                color={
+                  alertType === "success"
+                    ? "#16A34A"
+                    : alertType === "error"
+                      ? "#DC2626"
+                      : "#D97706"
+                }
+              />
+            </View>
+
+            <Text style={styles.alertTitle}>{alertTitle}</Text>
+            <Text style={styles.alertMessage}>{alertMessage}</Text>
+
+            <TouchableOpacity
+              style={styles.alertButton}
+              onPress={() => setAlertVisible(false)}
+            >
+              <Text style={styles.alertButtonText}>Mengerti</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1189,5 +1654,62 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: "#FFFFFF",
+  },
+
+  alertOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+
+  alertCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 28,
+    alignItems: "center",
+    elevation: 10,
+  },
+
+  alertIcon: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+
+  alertTitle: {
+    fontSize: 21,
+    fontWeight: "800",
+    color: "#1E3A8A",
+    textAlign: "center",
+    marginBottom: 10,
+  },
+
+  alertMessage: {
+    fontSize: 14,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 24,
+  },
+
+  alertButton: {
+    width: "100%",
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+
+  alertButtonText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
   },
 });

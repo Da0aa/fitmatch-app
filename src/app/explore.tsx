@@ -3,8 +3,11 @@ import { useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   Image,
+  Modal,
+  Platform,
   SafeAreaView,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -40,6 +43,30 @@ export default function ExploreScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
   const [currentPage, setCurrentPage] = useState(1);
+
+  const [alertVisible, setAlertVisible] = useState(false);
+  const [alertTitle, setAlertTitle] = useState("");
+  const [alertMessage, setAlertMessage] = useState("");
+  const [alertType, setAlertType] = useState<"success" | "error" | "warning">(
+    "warning",
+  );
+
+  const showAlert = (title: string, message: string) => {
+    setAlertTitle(title);
+    setAlertMessage(message);
+
+    const lowerTitle = title.toLowerCase();
+
+    if (lowerTitle.includes("berhasil")) {
+      setAlertType("success");
+    } else if (lowerTitle.includes("gagal")) {
+      setAlertType("error");
+    } else {
+      setAlertType("warning");
+    }
+
+    setAlertVisible(true);
+  };
 
   // ==========================================
   // IMPLEMENTASI API CALL (Sesuai Modul 3)
@@ -96,6 +123,59 @@ export default function ExploreScreen() {
     setCurrentPage(1);
   };
 
+  // MEMBAGIKAN FOTO PRODUK
+
+  const handleShare = async (item: ExploreOutfit) => {
+    try {
+      if (!item.imageUrl) {
+        showAlert("Peringatan", "Link gambar tidak tersedia.");
+        return;
+      }
+
+      const shareText = `Lihat gambar:\n${item.imageUrl}`;
+
+      if (Platform.OS === "web") {
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(shareText);
+          } else {
+            const textArea = document.createElement("textarea");
+            textArea.value = shareText;
+            textArea.style.position = "fixed";
+            textArea.style.left = "-9999px";
+
+            document.body.appendChild(textArea);
+            textArea.select();
+
+            const copied = document.execCommand("copy");
+            document.body.removeChild(textArea);
+
+            if (!copied) {
+              throw new Error("Gagal menyalin link.");
+            }
+          }
+
+          showAlert(
+            "Berhasil",
+            "Link gambar berhasil disalin! Silakan tempel di aplikasi tujuan.",
+          );
+        } catch (error) {
+          console.log("Web Share Error:", error);
+          showAlert("Gagal", "Gagal menyalin link gambar.");
+        }
+
+        return;
+      }
+
+      await Share.share({
+        message: shareText,
+      });
+    } catch (error) {
+      console.log("Share Error:", error);
+      showAlert("Gagal", "Gagal membagikan link gambar.");
+    }
+  };
+
   // ==========================================
   // TAMPILAN ERROR (JIKA API GAGAL)
   // ==========================================
@@ -137,7 +217,8 @@ export default function ExploreScreen() {
             setErrorMsg("");
             // Memicu useEffect lagi (cara paling mudah di sini adalah restart aplikasi atau pindah tab)
             // Untuk demo, kita bisa alert saja
-            alert(
+            showAlert(
+              "Informasi",
               "Silakan tarik ke bawah atau restart aplikasi untuk mencoba lagi.",
             );
           }}
@@ -269,7 +350,45 @@ export default function ExploreScreen() {
                     <Text style={styles.cardTags}>{item.tags}</Text>
                   </View>
                 </View>
-                <View style={styles.cardFooter}>
+                <View
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingBottom: 12,
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  {/* TOMBOL SHARE */}
+                  <TouchableOpacity
+                    onPress={() => handleShare(item)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      backgroundColor: "#EFF6FF",
+                      paddingVertical: 7,
+                      paddingHorizontal: 10,
+                      borderRadius: 20,
+                    }}
+                  >
+                    <Ionicons
+                      name="share-social-outline"
+                      size={16}
+                      color="#2563EB"
+                    />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: "#2563EB",
+                      }}
+                    >
+                      Share
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* TOMBOL DETAIL */}
                   <TouchableOpacity style={styles.detailBtn}>
                     <Text style={styles.detailBtnText}>Lihat Detail</Text>
                     <Ionicons
@@ -334,6 +453,59 @@ export default function ExploreScreen() {
           </View>
         )}
       </ScrollView>
+
+      <Modal
+        visible={alertVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAlertVisible(false)}
+      >
+        <View style={styles.alertOverlay}>
+          <View style={styles.alertCard}>
+            <View
+              style={[
+                styles.alertIcon,
+                {
+                  backgroundColor:
+                    alertType === "success"
+                      ? "#DCFCE7"
+                      : alertType === "error"
+                        ? "#FEE2E2"
+                        : "#FEF3C7",
+                },
+              ]}
+            >
+              <Ionicons
+                name={
+                  alertType === "success"
+                    ? "checkmark-circle"
+                    : alertType === "error"
+                      ? "close-circle"
+                      : "alert-circle"
+                }
+                size={42}
+                color={
+                  alertType === "success"
+                    ? "#16A34A"
+                    : alertType === "error"
+                      ? "#DC2626"
+                      : "#D97706"
+                }
+              />
+            </View>
+
+            <Text style={styles.alertTitle}>{alertTitle}</Text>
+            <Text style={styles.alertMessage}>{alertMessage}</Text>
+
+            <TouchableOpacity
+              style={styles.alertButton}
+              onPress={() => setAlertVisible(false)}
+            >
+              <Text style={styles.alertButtonText}>Mengerti</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -569,4 +741,61 @@ const styles = StyleSheet.create({
   pageNumberBtnActive: { backgroundColor: "#1E3A8A", borderColor: "#1E3A8A" },
   pageNumberText: { fontSize: 14, fontWeight: "700", color: "#64748B" },
   pageNumberTextActive: { fontSize: 14, fontWeight: "700", color: "#FFFFFF" },
+
+  alertOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+
+  alertCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 28,
+    alignItems: "center",
+    elevation: 10,
+  },
+
+  alertIcon: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+
+  alertTitle: {
+    fontSize: 21,
+    fontWeight: "800",
+    color: "#1E3A8A",
+    textAlign: "center",
+    marginBottom: 10,
+  },
+
+  alertMessage: {
+    fontSize: 14,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 24,
+  },
+
+  alertButton: {
+    width: "100%",
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+
+  alertButtonText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
+  },
 });

@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   ActivityIndicator,
   Image,
+  Modal,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -39,6 +40,10 @@ export default function MatchScreen() {
   const [selectedShoes, setSelectedShoes] = useState<WardrobeItem | null>(null);
 
   const [matchResult, setMatchResult] = useState<WardrobeItem[]>([]);
+  const [alertVisible, setAlertVisible] = useState(false);
+  const showAlert = () => {
+    setAlertVisible(true);
+  };
 
   const displayedItems = wardrobeItems.filter(
     (item: WardrobeItem) => item.category === activeTab,
@@ -365,16 +370,39 @@ export default function MatchScreen() {
               <Ionicons name="refresh" size={20} color="#1E3A8A" />
               <Text style={styles.retryBtnText}>Coba Lagi</Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.saveBtn}
-              onPress={() => alert("Outfit disimpan!")}
-            >
+            <TouchableOpacity style={styles.saveBtn} onPress={showAlert}>
               <Ionicons name="download-outline" size={20} color="#FFF" />
               <Text style={styles.saveBtnText}>Simpan Outfit</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
       )}
+
+      <Modal
+        visible={alertVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAlertVisible(false)}
+      >
+        <View style={styles.alertOverlay}>
+          <View style={styles.alertCard}>
+            <View style={styles.alertIcon}>
+              <Ionicons name="checkmark-circle" size={42} color="#16A34A" />
+            </View>
+
+            <Text style={styles.alertTitle}>Berhasil!</Text>
+
+            <Text style={styles.alertMessage}>Outfit berhasil disimpan.</Text>
+
+            <TouchableOpacity
+              style={styles.alertButton}
+              onPress={() => setAlertVisible(false)}
+            >
+              <Text style={styles.alertButtonText}>Mengerti</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -803,4 +831,62 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   saveBtnText: { fontSize: 16, fontWeight: "700", color: "#FFFFFF" },
+
+  alertOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+
+  alertCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 28,
+    alignItems: "center",
+    elevation: 10,
+  },
+
+  alertIcon: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: "#DCFCE7",
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+
+  alertTitle: {
+    fontSize: 21,
+    fontWeight: "800",
+    color: "#1E3A8A",
+    textAlign: "center",
+    marginBottom: 10,
+  },
+
+  alertMessage: {
+    fontSize: 14,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 24,
+  },
+
+  alertButton: {
+    width: "100%",
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+
+  alertButtonText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
+  },
 });
