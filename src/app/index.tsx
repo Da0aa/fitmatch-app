@@ -29,6 +29,11 @@ export default function HomeScreen() {
   const openMatch = () => router.navigate("/match");
   const openAuth = () => router.navigate("/auth");
 
+  const openNotifications = () => {
+    console.log("Tombol notifikasi ditekan");
+    router.push("/notifications");
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
@@ -43,6 +48,14 @@ export default function HomeScreen() {
           </View>
 
           <View style={{ flexDirection: "row", gap: 10 }}>
+            <Pressable style={styles.profileButton} onPress={openNotifications}>
+              <Ionicons
+                name="notifications-outline"
+                size={22}
+                color="#1E3A8A"
+              />
+            </Pressable>
+
             {!user ? (
               <Link href="/auth" asChild>
                 <Pressable style={styles.loginButton}>

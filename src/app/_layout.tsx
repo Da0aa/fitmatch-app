@@ -1,9 +1,19 @@
 import { Ionicons } from "@expo/vector-icons";
+import * as Notifications from "expo-notifications";
 import { Tabs, useRouter, useSegments } from "expo-router";
 import { useEffect } from "react";
 
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { WardrobeProvider } from "../context/WardrobeContext";
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 function TabNavigator() {
   const { user, isLoading } = useAuth();
@@ -87,6 +97,12 @@ function TabNavigator() {
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="search-outline" size={size} color={String(color)} />
           ),
+        }}
+      />
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          href: null,
         }}
       />
 
