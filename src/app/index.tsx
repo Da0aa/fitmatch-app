@@ -30,7 +30,6 @@ export default function HomeScreen() {
   const openAuth = () => router.navigate("/auth");
 
   const openNotifications = () => {
-    console.log("Tombol notifikasi ditekan");
     router.push("/notifications");
   };
 

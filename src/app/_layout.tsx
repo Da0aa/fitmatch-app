@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Notifications from "expo-notifications";
 import { Tabs, useRouter, useSegments } from "expo-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
+import { Platform } from "react-native";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { WardrobeProvider } from "../context/WardrobeContext";
 
@@ -19,13 +20,48 @@ function TabNavigator() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const lastNotificationResponse = useRef<string | null>(null);
+
+  useEffect(() => {
+    const handleNotificationResponse = (
+      response: Notifications.NotificationResponse,
+    ) => {
+      const notificationId = response.notification.request.identifier;
+
+      if (lastNotificationResponse.current === notificationId) return;
+
+      lastNotificationResponse.current = notificationId;
+
+      const data = response.notification.request.content.data;
+
+      if (data?.screen === "notifications") {
+        router.push("/notifications");
+      }
+    };
+
+    const subscription = Notifications.addNotificationResponseReceivedListener(
+      handleNotificationResponse,
+    );
+
+    if (Platform.OS !== "web") {
+      Notifications.getLastNotificationResponseAsync().then((response) => {
+        if (response) {
+          handleNotificationResponse(response);
+        }
+      });
+    }
+
+    return () => {
+      subscription.remove();
+    };
+  }, [router]);
 
   useEffect(() => {
     if (isLoading) return;
 
     const currentRoute = segments[0];
 
-    if (!user && currentRoute !== "auth") {
+    if (!user && currentRoute !== "auth" && currentRoute !== "notifications") {
       router.replace("/auth");
     } else if (user && currentRoute === "auth") {
       router.replace("/");
@@ -99,12 +135,6 @@ function TabNavigator() {
           ),
         }}
       />
-      <Tabs.Screen
-        name="notifications"
-        options={{
-          href: null,
-        }}
-      />
 
       <Tabs.Screen
         name="auth"
@@ -113,6 +143,22 @@ function TabNavigator() {
             display: "none",
           },
           headerShown: false,
+        }}
+      />
+
+      <Tabs.Screen
+        name="notifications"
+        options={{
+          title: "Notifications",
+          tabBarButton: () => null,
+        }}
+      />
+
+      <Tabs.Screen
+        name="push"
+        options={{
+          title: "Push Token",
+          tabBarButton: () => null,
         }}
       />
     </Tabs>
