@@ -22,6 +22,23 @@ function TabNavigator() {
   const segments = useSegments();
   const lastNotificationResponse = useRef<string | null>(null);
 
+  // Menerima notifikasi ketika aplikasi sedang terbuka
+  useEffect(() => {
+    const subscription = Notifications.addNotificationReceivedListener(
+      (notification) => {
+        console.log(
+          "Foreground Notification Received:",
+          notification.request.content,
+        );
+      },
+    );
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  // Menangani ketika notifikasi diklik
   useEffect(() => {
     const handleNotificationResponse = (
       response: Notifications.NotificationResponse,
@@ -56,6 +73,7 @@ function TabNavigator() {
     };
   }, [router]);
 
+  // Auth navigation
   useEffect(() => {
     if (isLoading) return;
 
@@ -71,6 +89,8 @@ function TabNavigator() {
   if (isLoading) {
     return null;
   }
+
+  // Bagian return Tabs kamu tetap seperti sebelumnya
 
   return (
     <Tabs
