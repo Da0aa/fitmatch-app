@@ -1,7 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
+import { useAuth } from "../../context/AuthContext";
 
 export default function TabsLayout() {
+  const { role } = useAuth();
+
   return (
     <Tabs
       screenOptions={{
@@ -62,6 +65,21 @@ export default function TabsLayout() {
           title: "Explore",
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="search-outline" size={size} color={String(color)} />
+          ),
+        }}
+      />
+
+      <Tabs.Screen
+        name="admin"
+        options={{
+          title: "Admin",
+          href: role === "admin" ? undefined : null,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons
+              name="shield-checkmark-outline"
+              size={size}
+              color={String(color)}
+            />
           ),
         }}
       />

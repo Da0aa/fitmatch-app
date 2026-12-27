@@ -9,9 +9,12 @@ import {
 import { supabase } from "../lib/supabase";
 import { registerForPushNotificationsAsync } from "../services/notificationService";
 
+type UserRole = "admin" | "user" | null;
+
 interface AuthContextData {
   user: User | null;
   session: Session | null;
+  role: UserRole;
   isLoading: boolean;
   signOut: () => Promise<void>;
 }
@@ -21,7 +24,29 @@ const AuthContext = createContext<AuthContextData>({} as AuthContextData);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [role, setRole] = useState<UserRole>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  const loadUserRole = async (userId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (data?.role === "admin" || data?.role === "user") {
+        setRole(data.role);
+      } else {
+        setRole(null);
+      }
+    } catch (error) {
+      console.error("Gagal mengambil role pengguna:", error);
+      setRole(null);
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -42,17 +67,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setSession(newSession);
       setUser(newSession?.user ?? null);
-      setIsLoading(false);
+      setRole(null);
+      setIsLoading(true);
 
       if (newSession?.user?.id) {
         const userId = newSession.user.id;
 
-        // Jalankan setelah callback autentikasi selesai.
-        setTimeout(() => {
-          if (mounted) {
-            void registerToken(userId);
+        setTimeout(async () => {
+          if (!mounted) return;
+
+          try {
+            await loadUserRole(userId);
+            await registerToken(userId);
+          } finally {
+            if (mounted) {
+              setIsLoading(false);
+            }
           }
         }, 0);
+      } else {
+        setIsLoading(false);
       }
     });
 
@@ -67,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(data.session?.user ?? null);
 
           if (data.session?.user?.id) {
+            await loadUserRole(data.session.user.id);
             void registerToken(data.session.user.id);
           }
         }
@@ -76,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (mounted) {
           setSession(null);
           setUser(null);
+          setRole(null);
         }
       } finally {
         if (mounted) {
@@ -96,10 +132,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { error } = await supabase.auth.signOut();
 
     if (error) throw error;
+
+    setUser(null);
+    setSession(null);
+    setRole(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, isLoading, signOut }}>
+    <AuthContext.Provider value={{ user, session, role, isLoading, signOut }}>
       {children}
     </AuthContext.Provider>
   );

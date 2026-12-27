@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -72,6 +73,36 @@ const formatTime = (time: string | null) => {
 export default function NotificationsScreen() {
   const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
+
+  const [appModal, setAppModal] = useState({
+    visible: false,
+    title: "",
+    message: "",
+    type: "info" as "info" | "success" | "error" | "confirm",
+    onConfirm: null as (() => void) | null,
+  });
+
+  const [modalLoading, setModalLoading] = useState(false);
+
+  const showAppModal = (
+    title: string,
+    message: string,
+    type: "info" | "success" | "error" | "confirm" = "info",
+    onConfirm?: () => void,
+  ) => {
+    setAppModal({
+      visible: true,
+      title,
+      message,
+      type,
+      onConfirm: onConfirm ?? null,
+    });
+  };
+
+  const closeAppModal = () => {
+    if (modalLoading) return;
+    setAppModal((prev) => ({ ...prev, visible: false }));
+  };
 
   const [eventName, setEventName] = useState("");
   const [eventDate, setEventDate] = useState(new Date());
@@ -471,48 +502,55 @@ export default function NotificationsScreen() {
   };
 
   // Membatalkan pengingat untuk satu acara
-  const handleCancelReminder = async (event: EventReminder) => {
-    Alert.alert(
-      "Batalkan Pengingat",
-      `Batalkan pengingat untuk "${event.event_name}"?`,
-      [
-        { text: "Tidak", style: "cancel" },
-        {
-          text: "Batalkan",
-          style: "destructive",
-          onPress: async () => {
+
+  const handleCancelReminder = (event: EventReminder) => {
+    showAppModal(
+      "Batalkan Pengingat?",
+      `Apakah kamu yakin ingin membatalkan pengingat untuk "${event.event_name}"?`,
+      "confirm",
+      async () => {
+        try {
+          if (event.notification_id) {
             try {
-              if (event.notification_id) {
-                try {
-                  await Notifications.cancelScheduledNotificationAsync(
-                    event.notification_id,
-                  );
-                } catch (error) {
-                  console.log("Notifikasi sudah tidak terjadwal:", error);
-                }
-              }
-
-              const { error } = await supabase
-                .from("event_reminders")
-                .update({
-                  notification_id: null,
-                  reminder_enabled: false,
-                  status: "cancelled",
-                })
-                .eq("id", event.id)
-                .eq("user_id", user?.id);
-
-              if (error) throw error;
-
-              setStatus("Pengingat berhasil dibatalkan.");
-              await fetchEvents();
-            } catch (error: any) {
-              console.error("Gagal membatalkan pengingat:", error);
-              Alert.alert("Gagal", error.message);
+              await Notifications.cancelScheduledNotificationAsync(
+                event.notification_id,
+              );
+            } catch (error) {
+              console.log("Notifikasi sudah tidak terjadwal:", error);
             }
-          },
-        },
-      ],
+          }
+
+          const { error } = await supabase
+            .from("event_reminders")
+            .update({
+              notification_id: null,
+              reminder_enabled: false,
+              status: "cancelled",
+            })
+            .eq("id", event.id)
+            .eq("user_id", user?.id);
+
+          if (error) throw error;
+
+          setAppModal((prev) => ({ ...prev, visible: false }));
+
+          await fetchEvents();
+
+          showAppModal(
+            "Berhasil!",
+            `Pengingat "${event.event_name}" berhasil dibatalkan.`,
+            "success",
+          );
+        } catch (error: any) {
+          setAppModal((prev) => ({ ...prev, visible: false }));
+
+          showAppModal(
+            "Gagal!",
+            error.message || "Gagal membatalkan pengingat.",
+            "error",
+          );
+        }
+      },
     );
   };
 
@@ -937,6 +975,78 @@ export default function NotificationsScreen() {
       <Pressable style={styles.backButton} onPress={() => router.back()}>
         <Text style={styles.backText}>← Kembali</Text>
       </Pressable>
+
+      <Modal
+        visible={appModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeAppModal}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View
+              style={[
+                styles.modalIcon,
+                appModal.type === "success" && styles.modalSuccessIcon,
+                appModal.type === "error" && styles.modalErrorIcon,
+              ]}
+            >
+              <Text style={styles.modalIconText}>
+                {appModal.type === "success"
+                  ? "✓"
+                  : appModal.type === "error"
+                    ? "!"
+                    : appModal.type === "confirm"
+                      ? "?"
+                      : "i"}
+              </Text>
+            </View>
+
+            <Text style={styles.modalTitle}>{appModal.title}</Text>
+            <Text style={styles.modalMessage}>{appModal.message}</Text>
+
+            {appModal.type === "confirm" ? (
+              <View style={styles.modalButtonRow}>
+                <Pressable
+                  style={styles.modalCancelButton}
+                  onPress={closeAppModal}
+                  disabled={modalLoading}
+                >
+                  <Text style={styles.modalCancelText}>Tidak</Text>
+                </Pressable>
+
+                <Pressable
+                  style={styles.modalConfirmButton}
+                  disabled={modalLoading}
+                  onPress={async () => {
+                    if (!appModal.onConfirm) return;
+
+                    setModalLoading(true);
+                    try {
+                      await appModal.onConfirm();
+                    } finally {
+                      setModalLoading(false);
+                    }
+                  }}
+                >
+                  {modalLoading ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalConfirmText}>Ya, Lanjutkan</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable
+                style={styles.modalConfirmButton}
+                onPress={closeAppModal}
+              >
+                <Text style={styles.modalConfirmText}>Mengerti</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1283,5 +1393,87 @@ const styles = StyleSheet.create({
 
   intervalSelectedText: {
     color: "#FFFFFF",
+  },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 380,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 24,
+    padding: 25,
+    alignItems: "center",
+    elevation: 10,
+  },
+  modalIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "#DBEAFE",
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+  modalSuccessIcon: {
+    backgroundColor: "#DCFCE7",
+  },
+  modalErrorIcon: {
+    backgroundColor: "#FEE2E2",
+  },
+  modalIconText: {
+    fontSize: 30,
+    fontWeight: "bold",
+    color: "#1E3A8A",
+  },
+  modalTitle: {
+    fontSize: 21,
+    fontWeight: "800",
+    color: "#1E293B",
+    textAlign: "center",
+  },
+  modalMessage: {
+    fontSize: 14,
+    color: "#64748B",
+    textAlign: "center",
+    lineHeight: 22,
+    marginTop: 10,
+    marginBottom: 24,
+  },
+  modalButtonRow: {
+    flexDirection: "row",
+    gap: 10,
+    width: "100%",
+  },
+  modalCancelButton: {
+    flex: 1,
+    backgroundColor: "#F1F5F9",
+    padding: 14,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+  modalCancelText: {
+    color: "#64748B",
+    fontWeight: "700",
+  },
+  modalConfirmButton: {
+    width: "100%",
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 15,
+    paddingHorizontal: 20,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalConfirmText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "700",
+    textAlign: "center",
   },
 });
