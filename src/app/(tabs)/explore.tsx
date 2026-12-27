@@ -2,9 +2,11 @@ import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Image,
   Modal,
   Platform,
+  RefreshControl,
   SafeAreaView,
   ScrollView,
   Share,
@@ -17,22 +19,55 @@ import {
 } from "react-native";
 
 // Import fungsi API yang sudah kita buat
-import { ExploreOutfit, fetchExploreOutfits } from "../services/fashionService";
+import {
+  ExploreOutfit,
+  fetchExploreOutfits,
+} from "../../services/fashionService";
 
 const CATEGORIES = [
   { id: "All", label: "Semua", icon: "tshirt-crew-outline" },
-  { id: "Casual", label: "Casual", icon: "emoticon-happy-outline" },
-  { id: "Formal", label: "Formal", icon: "briefcase-outline" },
   { id: "Streetwear", label: "Streetwear", icon: "star-outline" },
-  { id: "Korean", label: "Korean Style", icon: "heart-outline" },
+  { id: "Korean", label: "Korean", icon: "heart-outline" },
+  { id: "Casual", label: "Casual", icon: "emoticon-happy-outline" },
+  { id: "Y2K", label: "Y2K", icon: "lightning-bolt-outline" },
+  { id: "Old Money", label: "Old Money", icon: "crown-outline" },
+  { id: "Coquette", label: "Coquette", icon: "flower-outline" },
+  { id: "Favorites", label: "♥ Favorit", icon: "heart" },
 ];
 
-const ITEMS_PER_PAGE = 3;
+const ITEMS_PER_PAGE = 6;
+
+const shuffleOutfits = (items: ExploreOutfit[]) => {
+  const shuffled = [...items];
+
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+
+  return shuffled;
+};
 
 export default function ExploreScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const isDesktop = width >= 768;
+
+  const isSmallScreen = width < 600;
+
+  const horizontalPadding = isSmallScreen ? 16 : 24;
+  const columnGap = isSmallScreen ? 12 : 20;
+
+  // HP: 2 kolom, tablet: 3 kolom, desktop lebar: 4 kolom
+  const numColumns = width >= 1200 ? 4 : width >= 768 ? 3 : 2;
+
+  const calculatedCardWidth =
+    (width - horizontalPadding * 2 - columnGap * (numColumns - 1)) / numColumns;
+
+  // Batasi lebar kartu agar tidak terlalu lebar di monitor besar
+  const cardWidth = Math.min(calculatedCardWidth, 320);
+
+  const imageHeight = width < 600 ? 160 : width < 900 ? 190 : 220;
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   // STATE UNTUK API
   const [apiData, setApiData] = useState<ExploreOutfit[]>([]);
@@ -42,7 +77,8 @@ export default function ExploreScreen() {
   // STATE UI
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
-  const [currentPage, setCurrentPage] = useState(1);
+  const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
 
   const [alertVisible, setAlertVisible] = useState(false);
   const [alertTitle, setAlertTitle] = useState("");
@@ -68,59 +104,74 @@ export default function ExploreScreen() {
     setAlertVisible(true);
   };
 
+  const toggleFavorite = (id: string) => {
+    setFavoriteIds((prev) => {
+      const updated = new Set(prev);
+
+      if (updated.has(id)) {
+        updated.delete(id);
+      } else {
+        updated.add(id);
+      }
+
+      return updated;
+    });
+  };
+
   // ==========================================
   // IMPLEMENTASI API CALL (Sesuai Modul 3)
   // ==========================================
+  const loadData = async () => {
+    try {
+      setIsLoading(true);
+      setErrorMsg("");
+
+      const result = await fetchExploreOutfits();
+
+      setApiData(shuffleOutfits(result));
+      setVisibleCount(ITEMS_PER_PAGE);
+    } catch (error: any) {
+      setErrorMsg(error.message || "Terjadi kesalahan saat memuat data.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const loadData = async () => {
-      try {
-        setIsLoading(true);
-        setErrorMsg("");
-
-        // Memanggil fungsi async dari service
-        const result = await fetchExploreOutfits();
-        setApiData(result);
-      } catch (error: any) {
-        setErrorMsg(error.message || "Terjadi kesalahan saat memuat data.");
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
     loadData();
   }, []);
 
   // Filter & Pagination Logic
+
   const filteredData = useMemo(() => {
     return apiData.filter((item) => {
       const matchesSearch = item.title
         .toLowerCase()
         .includes(searchQuery.toLowerCase());
+
       const matchesCategory =
-        activeCategory === "All" || item.category === activeCategory;
+        activeCategory === "All"
+          ? true
+          : activeCategory === "Favorites"
+            ? favoriteIds.has(item.id)
+            : item.category === activeCategory;
+
       return matchesSearch && matchesCategory;
     });
-  }, [searchQuery, activeCategory, apiData]);
-
-  const totalPages = Math.ceil(filteredData.length / ITEMS_PER_PAGE);
+  }, [searchQuery, activeCategory, apiData, favoriteIds]);
 
   const currentData = useMemo(() => {
-    const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-    return filteredData.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-  }, [filteredData, currentPage]);
-
-  const handlePageChange = (page: number) => {
-    if (page >= 1 && page <= totalPages) setCurrentPage(page);
-  };
+    return filteredData.slice(0, visibleCount);
+  }, [filteredData, visibleCount]);
 
   const handleCategoryChange = (catId: string) => {
     setActiveCategory(catId);
-    setCurrentPage(1);
+    setVisibleCount(ITEMS_PER_PAGE);
   };
 
   const handleSearchChange = (text: string) => {
     setSearchQuery(text);
-    setCurrentPage(1);
+    setVisibleCount(ITEMS_PER_PAGE);
   };
 
   // MEMBAGIKAN FOTO PRODUK
@@ -255,6 +306,40 @@ export default function ExploreScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 40 }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isLoading}
+            onRefresh={loadData}
+            colors={["#1E3A8A"]}
+            tintColor="#1E3A8A"
+          />
+        }
+        onMomentumScrollEnd={(event) => {
+          const { layoutMeasurement, contentOffset, contentSize } =
+            event.nativeEvent;
+
+          const isNearBottom =
+            layoutMeasurement.height + contentOffset.y >=
+            contentSize.height - 150;
+
+          if (
+            isNearBottom &&
+            !isLoadingMore &&
+            !isLoading &&
+            activeCategory !== "Favorites" &&
+            visibleCount < filteredData.length
+          ) {
+            setIsLoadingMore(true);
+
+            setVisibleCount((prev) =>
+              Math.min(prev + ITEMS_PER_PAGE, filteredData.length),
+            );
+
+            setTimeout(() => {
+              setIsLoadingMore(false);
+            }, 400);
+          }
+        }}
       >
         {/* TITLE */}
         <View style={styles.titleContainer}>
@@ -319,7 +404,16 @@ export default function ExploreScreen() {
         </View>
 
         {/* GRID */}
-        <View style={styles.gridContainer}>
+        <View
+          style={[
+            styles.gridContainer,
+            {
+              paddingHorizontal: horizontalPadding,
+              columnGap: columnGap,
+              rowGap: 16,
+            },
+          ]}
+        >
           {currentData.length === 0 ? (
             <View style={styles.emptyState}>
               <Text style={styles.emptyText}>Outfit tidak ditemukan.</Text>
@@ -328,16 +422,38 @@ export default function ExploreScreen() {
             currentData.map((item) => (
               <View
                 key={item.id}
-                style={[styles.card, isDesktop && { maxWidth: 280 }]}
+                style={[
+                  styles.card,
+                  {
+                    width: cardWidth,
+                  },
+                ]}
               >
-                <View style={styles.imageWrapper}>
+                <View
+                  style={[
+                    styles.imageWrapper,
+                    {
+                      height: imageHeight,
+                    },
+                  ]}
+                >
                   <Image
                     source={{ uri: item.imageUrl }}
                     style={styles.cardImage}
                     resizeMode="contain"
                   />
-                  <TouchableOpacity style={styles.heartBtn}>
-                    <Ionicons name="heart-outline" size={20} color="#1E3A8A" />
+                  <TouchableOpacity
+                    style={styles.heartBtn}
+                    onPress={() => toggleFavorite(item.id)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons
+                      name={
+                        favoriteIds.has(item.id) ? "heart" : "heart-outline"
+                      }
+                      size={22}
+                      color={favoriteIds.has(item.id) ? "#EF4444" : "#1E3A8A"}
+                    />
                   </TouchableOpacity>
                 </View>
                 <View style={styles.cardBody}>
@@ -387,70 +503,31 @@ export default function ExploreScreen() {
                       Share
                     </Text>
                   </TouchableOpacity>
-
-                  {/* TOMBOL DETAIL */}
-                  <TouchableOpacity style={styles.detailBtn}>
-                    <Text style={styles.detailBtnText}>Lihat Detail</Text>
-                    <Ionicons
-                      name="chevron-forward"
-                      size={14}
-                      color="#1E3A8A"
-                    />
-                  </TouchableOpacity>
                 </View>
               </View>
             ))
           )}
         </View>
 
-        {/* PAGINATION */}
-        {totalPages > 1 && (
-          <View style={styles.paginationContainer}>
-            <TouchableOpacity
-              style={[
-                styles.pageArrowBtn,
-                currentPage === 1 && { opacity: 0.5 },
-              ]}
-              onPress={() => handlePageChange(currentPage - 1)}
-              disabled={currentPage === 1}
-            >
-              <Ionicons name="chevron-back" size={18} color="#1E3A8A" />
-            </TouchableOpacity>
-            {Array.from({ length: totalPages }).map((_, index) => {
-              const pageNum = index + 1;
-              const isActive = currentPage === pageNum;
-              return (
-                <TouchableOpacity
-                  key={pageNum}
-                  style={[
-                    styles.pageNumberBtn,
-                    isActive && styles.pageNumberBtnActive,
-                  ]}
-                  onPress={() => handlePageChange(pageNum)}
-                >
-                  <Text
-                    style={
-                      isActive
-                        ? styles.pageNumberTextActive
-                        : styles.pageNumberText
-                    }
-                  >
-                    {pageNum}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-            <TouchableOpacity
-              style={[
-                styles.pageArrowBtn,
-                currentPage === totalPages && { opacity: 0.5 },
-              ]}
-              onPress={() => handlePageChange(currentPage + 1)}
-              disabled={currentPage === totalPages}
-            >
-              <Ionicons name="chevron-forward" size={18} color="#1E3A8A" />
-            </TouchableOpacity>
+        {isLoadingMore && (
+          <View style={{ padding: 20, alignItems: "center" }}>
+            <ActivityIndicator size="small" color="#1E3A8A" />
+            <Text style={{ color: "#64748B", marginTop: 8 }}>
+              Memuat outfit lainnya...
+            </Text>
           </View>
+        )}
+
+        {visibleCount >= filteredData.length && filteredData.length > 0 && (
+          <Text
+            style={{
+              textAlign: "center",
+              color: "#94A3B8",
+              padding: 20,
+            }}
+          >
+            Kamu sudah melihat semua outfit ✨
+          </Text>
         )}
       </ScrollView>
 
@@ -633,21 +710,32 @@ const styles = StyleSheet.create({
     borderColor: "#F1F5F9",
     elevation: 1,
   },
-  chipActive: { backgroundColor: "#1E3A8A", borderColor: "#1E3A8A" },
-  chipText: { fontSize: 13, fontWeight: "600", color: "#1E3A8A" },
-  chipTextActive: { color: "#FFFFFF" },
+
+  chipActive: {
+    backgroundColor: "#1E3A8A",
+    borderColor: "#1E3A8A",
+  },
+
+  chipText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#1E3A8A",
+  },
+
+  chipTextActive: {
+    color: "#FFFFFF",
+  },
+
   gridContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
-    paddingHorizontal: 20,
-    justifyContent: "space-between",
-    gap: 16,
+    justifyContent: "center",
   },
+
   card: {
-    width: "48%",
     backgroundColor: "#FFFFFF",
     borderRadius: 20,
-    marginBottom: 16,
+    marginBottom: 0,
     overflow: "hidden",
     elevation: 3,
     shadowColor: "#000",
@@ -655,6 +743,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 10,
   },
+
   imageWrapper: {
     width: "100%",
     height: 220,

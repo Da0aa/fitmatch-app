@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { supabase } from "../lib/supabase";
+import { registerForPushNotificationsAsync } from "../services/notificationService";
 
 interface AuthContextData {
   user: User | null;
@@ -25,7 +26,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    // Dengarkan perubahan status autentikasi
+    const registerToken = async (userId: string) => {
+      try {
+        await registerForPushNotificationsAsync(userId);
+        console.log("Registrasi Push Token otomatis berhasil.");
+      } catch (error) {
+        console.error("Registrasi Push Token gagal:", error);
+      }
+    };
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, newSession) => {
@@ -34,9 +43,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(newSession);
       setUser(newSession?.user ?? null);
       setIsLoading(false);
+
+      if (newSession?.user?.id) {
+        const userId = newSession.user.id;
+
+        // Jalankan setelah callback autentikasi selesai.
+        setTimeout(() => {
+          if (mounted) {
+            void registerToken(userId);
+          }
+        }, 0);
+      }
     });
 
-    // Periksa sesi yang tersimpan
     const restoreSession = async () => {
       try {
         const { data, error } = await supabase.auth.getSession();
@@ -46,6 +65,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (mounted) {
           setSession(data.session);
           setUser(data.session?.user ?? null);
+
+          if (data.session?.user?.id) {
+            void registerToken(data.session.user.id);
+          }
         }
       } catch (error) {
         console.error("Gagal memulihkan sesi:", error);
@@ -61,7 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    restoreSession();
+    void restoreSession();
 
     return () => {
       mounted = false;

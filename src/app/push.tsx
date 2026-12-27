@@ -1,72 +1,74 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-    ActivityIndicator,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
-
-import { registerForPushNotificationsAsync } from "../services/notificationService";
+import { useAuth } from "../context/AuthContext";
+import { supabase } from "../lib/supabase";
 
 export default function PushScreen() {
-  const [token, setToken] = useState("");
-  const [status, setStatus] = useState("");
-  const [loading, setLoading] = useState(false);
+  const { user } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [registered, setRegistered] = useState(false);
 
-  const handleRegister = async () => {
-    try {
-      setLoading(true);
-      setStatus("");
+  useEffect(() => {
+    const checkRegistration = async () => {
+      if (!user?.id) {
+        setLoading(false);
+        return;
+      }
 
-      const pushToken = await registerForPushNotificationsAsync();
+      try {
+        const { data, error } = await supabase
+          .from("device_push_tokens")
+          .select("id")
+          .eq("user_id", user.id)
+          .limit(1);
 
-      setToken(pushToken);
-      setStatus("Push Token berhasil didaftarkan!");
-    } catch (error) {
-      console.error(error);
+        if (error) throw error;
 
-      setStatus(
-        error instanceof Error
-          ? error.message
-          : "Gagal mendapatkan Push Token.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+        setRegistered((data?.length ?? 0) > 0);
+      } catch (error) {
+        console.error("Gagal memeriksa registrasi:", error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    void checkRegistration();
+  }, [user?.id]);
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>Push Notification</Text>
 
       <Text style={styles.subtitle}>
-        Daftarkan perangkatmu untuk menerima notifikasi dari FitMatch.
+        FitMatch menggunakan notifikasi untuk memberikan informasi dan pengingat
+        terkait aktivitasmu.
       </Text>
 
-      <Pressable
-        style={styles.button}
-        onPress={handleRegister}
-        disabled={loading}
-      >
+      <View style={styles.card}>
         {loading ? (
-          <ActivityIndicator color="#FFFFFF" />
+          <ActivityIndicator size="large" color="#1E3A8A" />
         ) : (
-          <Text style={styles.buttonText}>Daftarkan Push Token</Text>
+          <>
+            <Text style={styles.icon}>{registered ? "🔔" : "🔕"}</Text>
+
+            <Text style={styles.statusTitle}>
+              {registered ? "Perangkat Terdaftar" : "Perangkat Belum Terdaftar"}
+            </Text>
+
+            <Text style={styles.description}>
+              {registered
+                ? "Perangkatmu sudah terhubung untuk menerima Push Notification FitMatch."
+                : "Token perangkat belum tersimpan. Pastikan izin notifikasi sudah diberikan dan coba login kembali."}
+            </Text>
+          </>
         )}
-      </Pressable>
-
-      {status !== "" && <Text style={styles.status}>{status}</Text>}
-
-      {token !== "" && (
-        <View style={styles.tokenContainer}>
-          <Text style={styles.tokenTitle}>Expo Push Token</Text>
-          <Text selectable style={styles.token}>
-            {token}
-          </Text>
-        </View>
-      )}
+      </View>
     </ScrollView>
   );
 }
@@ -88,36 +90,28 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#64748B",
     marginBottom: 30,
+    lineHeight: 21,
   },
-  button: {
-    backgroundColor: "#1E3A8A",
-    padding: 16,
-    borderRadius: 12,
+  card: {
+    backgroundColor: "#EFF6FF",
+    padding: 24,
+    borderRadius: 16,
     alignItems: "center",
   },
-  buttonText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
+  icon: {
+    fontSize: 40,
+    marginBottom: 12,
   },
-  status: {
-    marginTop: 20,
-    color: "#1E3A8A",
-    textAlign: "center",
-  },
-  tokenContainer: {
-    marginTop: 25,
-    padding: 15,
-    backgroundColor: "#EFF6FF",
-    borderRadius: 12,
-  },
-  tokenTitle: {
+  statusTitle: {
+    fontSize: 18,
     fontWeight: "800",
     color: "#1E3A8A",
     marginBottom: 10,
   },
-  token: {
-    color: "#334155",
-    fontSize: 12,
-    lineHeight: 20,
+  description: {
+    fontSize: 13,
+    color: "#475569",
+    textAlign: "center",
+    lineHeight: 21,
   },
 });

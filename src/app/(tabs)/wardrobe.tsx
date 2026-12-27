@@ -1,6 +1,8 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -17,9 +19,8 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { useAuth } from "../context/AuthContext";
-
-import { useWardrobe, WardrobeItem } from "../context/WardrobeContext";
+import { useAuth } from "../../context/AuthContext";
+import { useWardrobe, WardrobeItem } from "../../context/WardrobeContext";
 
 export default function WardrobeScreen() {
   const router = useRouter();
@@ -42,13 +43,74 @@ export default function WardrobeScreen() {
 
   const { wardrobeItems, addItem, updateItem, removeItem } = useWardrobe();
 
-  const [categories, setCategories] = useState<string[]>([
+  const defaultCategories = [
     "Tops",
     "Bottoms",
     "Outer",
     "Shoes",
     "Accessories",
+  ];
+
+  const [categories, setCategories] = useState<string[]>([
+    ...defaultCategories,
   ]);
+
+  const [categoriesLoaded, setCategoriesLoaded] = useState(false);
+
+  // MEMUAT KATEGORI BERDASARKAN AKUN
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadCategories = async () => {
+      if (!user?.id) return;
+
+      setCategoriesLoaded(false);
+
+      try {
+        const saved = await AsyncStorage.getItem(
+          `fitmatch_categories_${user.id}`,
+        );
+
+        if (saved && isMounted) {
+          const parsed = JSON.parse(saved);
+
+          if (
+            Array.isArray(parsed) &&
+            parsed.every((item) => typeof item === "string")
+          ) {
+            setCategories([
+              ...defaultCategories,
+              ...parsed.filter((item) => !defaultCategories.includes(item)),
+            ]);
+          }
+        }
+      } catch (error) {
+        console.error("Gagal memuat kategori:", error);
+      } finally {
+        if (isMounted) {
+          setCategoriesLoaded(true);
+        }
+      }
+    };
+
+    loadCategories();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id]);
+
+  // MENYIMPAN KATEGORI
+  useEffect(() => {
+    if (!user?.id || !categoriesLoaded) return;
+
+    AsyncStorage.setItem(
+      `fitmatch_categories_${user.id}`,
+      JSON.stringify(categories),
+    ).catch((error) => {
+      console.error("Gagal menyimpan kategori:", error);
+    });
+  }, [categories, categoriesLoaded, user?.id]);
 
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
@@ -76,6 +138,14 @@ export default function WardrobeScreen() {
     }
   }, [webCameraStream, isCameraVisible]);
 
+  useEffect(() => {
+    return () => {
+      webCameraStream?.getTracks().forEach((track) => {
+        track.stop();
+      });
+    };
+  }, [webCameraStream]);
+
   // FORM EDIT
   const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null);
   const [editItemName, setEditItemName] = useState("");
@@ -90,6 +160,11 @@ export default function WardrobeScreen() {
   const [alertType, setAlertType] = useState<"success" | "error" | "warning">(
     "warning",
   );
+
+  const [confirmVisible, setConfirmVisible] = useState(false);
+  const [confirmTitle, setConfirmTitle] = useState("");
+  const [confirmMessage, setConfirmMessage] = useState("");
+  const [confirmAction, setConfirmAction] = useState<(() => void) | null>(null);
 
   const showAlert = (title: string, message: string) => {
     setAlertTitle(title);
@@ -113,16 +188,19 @@ export default function WardrobeScreen() {
     message: string,
     onConfirm: () => void,
   ) => {
-    if (Platform.OS === "web") {
-      if (window.confirm(`${title}\n\n${message}`)) {
-        onConfirm();
-      }
-    } else {
-      Alert.alert(title, message, [
-        { text: "Batal", style: "cancel" },
-        { text: "Hapus", style: "destructive", onPress: onConfirm },
-      ]);
-    }
+    setConfirmTitle(title);
+    setConfirmMessage(message);
+    setConfirmAction(() => onConfirm);
+    setConfirmVisible(true);
+  };
+
+  const handleConfirmAction = () => {
+    const action = confirmAction;
+
+    setConfirmVisible(false);
+    setConfirmAction(null);
+
+    action?.();
   };
 
   // MEMBUKA KAMERA
@@ -193,6 +271,20 @@ export default function WardrobeScreen() {
     }
   };
 
+  // MENUTUP KAMERA DAN MENGHENTIKAN STREAM
+  const closeCamera = () => {
+    if (webCameraStream) {
+      webCameraStream.getTracks().forEach((track) => {
+        track.stop();
+      });
+
+      setWebCameraStream(null);
+    }
+
+    setCapturedPhotoUri(null);
+    setIsCameraVisible(false);
+  };
+
   // MENGAMBIL FOTO
   const takePhoto = async () => {
     if (isTakingPhoto) return;
@@ -247,7 +339,6 @@ export default function WardrobeScreen() {
   };
 
   // MENGGUNAKAN FOTO
-  // MENGGUNAKAN FOTO
   const useCapturedPhoto = () => {
     if (!capturedPhotoUri) return;
 
@@ -260,8 +351,7 @@ export default function WardrobeScreen() {
       setEditItemImageUri(selectedPhoto);
     }
 
-    setCapturedPhotoUri(null);
-    setIsCameraVisible(false);
+    closeCamera();
 
     setTimeout(() => {
       if (selectedMode === "add") {
@@ -295,6 +385,42 @@ export default function WardrobeScreen() {
     }
   };
 
+  // MEMILIH FOTO DARI GALERI
+  const pickImageFromGallery = async (mode: "add" | "edit") => {
+    try {
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      if (!permission.granted) {
+        showAlert(
+          "Izin Ditolak",
+          "Akses galeri diperlukan untuk memilih foto pakaian.",
+        );
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [3, 4],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets.length > 0) {
+        const uri = result.assets[0].uri;
+
+        if (mode === "add") {
+          setNewItemImageUri(uri);
+        } else {
+          setEditItemImageUri(uri);
+        }
+      }
+    } catch (error) {
+      console.error("Gallery Error:", error);
+      showAlert("Gagal", "Tidak dapat membuka galeri.");
+    }
+  };
+
   // MEMILIH SUMBER FOTO
   const showImageSourceOptions = (mode: "add" | "edit") => {
     if (Platform.OS === "web") {
@@ -307,6 +433,10 @@ export default function WardrobeScreen() {
       {
         text: "Ambil Foto",
         onPress: () => openCamera(mode),
+      },
+      {
+        text: "Galeri",
+        onPress: () => pickImageFromGallery(mode),
       },
       {
         text: "Pilih File",
@@ -651,54 +781,59 @@ export default function WardrobeScreen() {
       ) : (
         <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
           <View style={styles.gridContainer}>
-            {filteredItems.map((item) => (
-              <View key={item.id} style={styles.card}>
-                <View style={styles.cardImageWrapper}>
-                  <Image
-                    source={{ uri: item.imageUri }}
-                    style={styles.cardImage}
-                    resizeMode="contain"
-                  />
-                </View>
+            {filteredItems.map((item) => {
+              console.log("GAMBAR WARDROBE:", item.name, item.imageUri);
 
-                <View style={styles.cardBody}>
-                  <View style={styles.cardTextWrapper}>
-                    <Text style={styles.cardTitle} numberOfLines={1}>
-                      {item.name}
-                    </Text>
+              return (
+                <View key={item.id} style={styles.card}>
+                  <View style={styles.cardImageWrapper}>
+                    <Image
+                      key={item.id + item.imageUri}
+                      source={{ uri: item.imageUri }}
+                      style={styles.cardImage}
+                      resizeMode="contain"
+                    />
+                  </View>
 
-                    <View style={styles.tagBg}>
-                      <Text style={styles.tagText}>{item.category}</Text>
+                  <View style={styles.cardBody}>
+                    <View style={styles.cardTextWrapper}>
+                      <Text style={styles.cardTitle} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+
+                      <View style={styles.tagBg}>
+                        <Text style={styles.tagText}>{item.category}</Text>
+                      </View>
+                    </View>
+
+                    {/* TOMBOL EDIT DAN DELETE */}
+                    <View style={styles.cardActions}>
+                      <TouchableOpacity
+                        onPress={() => openEditModal(item)}
+                        style={styles.editBtn}
+                      >
+                        <Ionicons
+                          name="create-outline"
+                          size={19}
+                          color="#2563EB"
+                        />
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDeleteItem(item.id)}
+                        style={styles.cardOptionsBtn}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={18}
+                          color="#EF4444"
+                        />
+                      </TouchableOpacity>
                     </View>
                   </View>
-
-                  {/* TOMBOL EDIT DAN DELETE */}
-                  <View style={styles.cardActions}>
-                    <TouchableOpacity
-                      onPress={() => openEditModal(item)}
-                      style={styles.editBtn}
-                    >
-                      <Ionicons
-                        name="create-outline"
-                        size={19}
-                        color="#2563EB"
-                      />
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={() => handleDeleteItem(item.id)}
-                      style={styles.cardOptionsBtn}
-                    >
-                      <Ionicons
-                        name="trash-outline"
-                        size={18}
-                        color="#EF4444"
-                      />
-                    </TouchableOpacity>
-                  </View>
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
         </ScrollView>
       )}
@@ -1014,10 +1149,7 @@ export default function WardrobeScreen() {
             }}
           >
             <TouchableOpacity
-              onPress={() => {
-                setIsCameraVisible(false);
-                setCapturedPhotoUri(null);
-              }}
+              onPress={closeCamera}
               style={{
                 backgroundColor: "#FFFFFF",
                 padding: 14,
@@ -1078,6 +1210,41 @@ export default function WardrobeScreen() {
       )}
 
       <Modal
+        visible={confirmVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmVisible(false)}
+      >
+        <View style={styles.alertOverlay}>
+          <View style={styles.alertCard}>
+            <View style={[styles.alertIcon, { backgroundColor: "#FEF3C7" }]}>
+              <Ionicons name="alert-circle" size={42} color="#D97706" />
+            </View>
+
+            <Text style={styles.alertTitle}>{confirmTitle}</Text>
+
+            <Text style={styles.alertMessage}>{confirmMessage}</Text>
+
+            <View style={styles.confirmActions}>
+              <TouchableOpacity
+                style={styles.confirmCancelBtn}
+                onPress={() => setConfirmVisible(false)}
+              >
+                <Text style={styles.confirmCancelText}>Batal</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.confirmDeleteBtn}
+                onPress={handleConfirmAction}
+              >
+                <Text style={styles.confirmDeleteText}>Hapus</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
         visible={alertVisible}
         transparent
         animationType="fade"
@@ -1134,6 +1301,41 @@ export default function WardrobeScreen() {
 }
 
 const styles = StyleSheet.create({
+  confirmActions: {
+    flexDirection: "row",
+    width: "100%",
+    gap: 12,
+  },
+
+  confirmCancelBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+  },
+
+  confirmCancelText: {
+    color: "#64748B",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  confirmDeleteBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: "#DC2626",
+    alignItems: "center",
+  },
+
+  confirmDeleteText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
   container: {
     flex: 1,
     backgroundColor: "#F8FAFC",

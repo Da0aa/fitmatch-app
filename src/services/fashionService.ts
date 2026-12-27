@@ -8,75 +8,166 @@ export interface ExploreOutfit {
   imageUrl: string;
 }
 
-// Fungsi lama Anda (Biarkan saja)
+// ==========================================
+// FUNGSI LAMA - TETAP DIPERTAHANKAN
+// ==========================================
+
 export const fetchFashionProducts = async (): Promise<Product[]> => {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const response = await fetch(
-        "https://dummyjson.com/products/category/womens-dresses",
-      );
-      if (!response.ok) {
-        reject(new Error("Gagal mengambil data dari server"));
-        return;
-      }
-      const data: ApiResponse = await response.json();
-      resolve(data.products);
-    } catch (error) {
-      reject(new Error("Koneksi terputus, periksa internet kamu"));
+  try {
+    const response = await fetch(
+      "https://dummyjson.com/products/category/womens-dresses",
+    );
+
+    if (!response.ok) {
+      throw new Error("Gagal mengambil data dari server");
     }
-  });
+
+    const data: ApiResponse = await response.json();
+    return data.products;
+  } catch (error) {
+    throw new Error("Koneksi terputus, periksa internet kamu");
+  }
 };
 
-// --- FUNGSI BARU UNTUK EXPLORE (DIPERBAIKI) ---
+// ==========================================
+// KATEGORI PRODUK FASHION
+// ==========================================
+
+const FASHION_CATEGORIES: Record<string, string> = {
+  "mens-shirts": "Streetwear",
+  "womens-dresses": "Korean",
+  tops: "Casual",
+  "mens-shoes": "Streetwear",
+  "womens-shoes": "Casual",
+  "womens-bags": "Old Money",
+  "womens-jewellery": "Coquette",
+  "mens-watches": "Old Money",
+  "womens-watches": "Old Money",
+  sunglasses: "Y2K",
+};
+
+interface DummyProduct {
+  id: number;
+  title: string;
+  category: string;
+  thumbnail: string;
+  images?: string[];
+}
+
+interface DummyResponse {
+  products: DummyProduct[];
+  total: number;
+}
+
+// ==========================================
+// MENGAMBIL SELURUH PRODUK FASHION
+// ==========================================
+
+interface DummyProduct {
+  id: number;
+  title: string;
+  category: string;
+  thumbnail: string;
+  images?: string[];
+}
+
+interface DummyResponse {
+  products: DummyProduct[];
+}
+
+interface FakeStoreProduct {
+  id: number;
+  title: string;
+  category: string;
+  image: string;
+}
+
+const DUMMY_CATEGORY_MAP: Record<string, string> = {
+  "mens-shirts": "Streetwear",
+  "womens-dresses": "Korean",
+  tops: "Casual",
+  "mens-shoes": "Streetwear",
+  "womens-shoes": "Casual",
+  "womens-bags": "Old Money",
+  "womens-jewellery": "Coquette",
+  "mens-watches": "Old Money",
+  "womens-watches": "Old Money",
+  sunglasses: "Y2K",
+};
+
+const FAKE_CATEGORY_MAP: Record<string, string> = {
+  "men's clothing": "Streetwear",
+  "women's clothing": "Korean",
+  jewelery: "Coquette",
+};
+
 export const fetchExploreOutfits = async (): Promise<ExploreOutfit[]> => {
   try {
-    // Kita request beberapa kategori fashion sekaligus secara paralel
-    // menggunakan Promise.all agar cepat
-    const urls = [
-      "https://dummyjson.com/products/category/mens-shirts?limit=10",
-      "https://dummyjson.com/products/category/womens-dresses?limit=10",
-      "https://dummyjson.com/products/category/mens-shoes?limit=10",
-      "https://dummyjson.com/products/category/womens-shoes?limit=10",
-    ];
+    // Ambil katalog dari dua sumber secara bersamaan.
+    const [dummyResult, fakeResult] = await Promise.allSettled([
+      fetch("https://dummyjson.com/products?limit=0").then(async (res) => {
+        if (!res.ok) throw new Error("DummyJSON gagal diakses");
+        return (await res.json()) as DummyResponse;
+      }),
 
-    const responses = await Promise.all(urls.map((url) => fetch(url)));
+      fetch("https://fakestoreapi.com/products").then(async (res) => {
+        if (!res.ok) throw new Error("FakeStoreAPI gagal diakses");
+        return (await res.json()) as FakeStoreProduct[];
+      }),
+    ]);
 
-    // Cek apakah ada response yang gagal
-    for (const res of responses) {
-      if (!res.ok) throw new Error("Gagal mengambil data dari server");
+    const products: ExploreOutfit[] = [];
+
+    // Sumber pertama: DummyJSON
+    if (dummyResult.status === "fulfilled") {
+      dummyResult.value.products.forEach((item) => {
+        const category = DUMMY_CATEGORY_MAP[item.category];
+        const imageUrl = item.thumbnail || item.images?.[0];
+
+        if (!category || !imageUrl) return;
+
+        products.push({
+          id: `dummy-${item.id}`,
+          title: item.title,
+          category,
+          tags: item.category.replace(/-/g, " "),
+          imageUrl,
+        });
+      });
     }
 
-    // Ubah semua response menjadi JSON
-    const dataArrays = await Promise.all(responses.map((res) => res.json()));
+    // Sumber kedua: FakeStoreAPI
+    if (fakeResult.status === "fulfilled") {
+      fakeResult.value.forEach((item) => {
+        const category = FAKE_CATEGORY_MAP[item.category];
 
-    // Gabungkan semua produk dari berbagai kategori menjadi satu array
-    let allProducts: any[] = [];
-    dataArrays.forEach((data) => {
-      allProducts = [...allProducts, ...data.products];
-    });
+        if (!category || !item.image) return;
 
-    // Format data agar sesuai dengan UI
-    const formattedData: ExploreOutfit[] = allProducts.map((item: any) => {
-      const categories = ["Casual", "Formal", "Streetwear", "Korean"];
-      const randomCategory =
-        categories[Math.floor(Math.random() * categories.length)];
+        products.push({
+          id: `fake-${item.id}`,
+          title: item.title,
+          category,
+          tags: item.category,
+          imageUrl: item.image,
+        });
+      });
+    }
 
-      const tags = ["Fresh", "Cool", "Elegant", "Comfy", "Trendy"];
-      const randomTag = tags[Math.floor(Math.random() * tags.length)];
+    if (products.length === 0) {
+      throw new Error("Tidak ada produk fashion yang berhasil dimuat.");
+    }
 
-      return {
-        id: item.id.toString(),
-        title: item.title,
-        category: randomCategory,
-        tags: randomTag,
-        imageUrl: item.thumbnail,
-      };
-    });
+    // Acak urutan produk tanpa menghilangkan produk.
+    for (let i = products.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [products[i], products[j]] = [products[j], products[i]];
+    }
 
-    // Acak urutan datanya agar tidak berkelompok per kategori
-    return formattedData.sort(() => Math.random() - 0.5);
+    console.log("Total produk Explore:", products.length);
+
+    return products;
   } catch (error) {
-    console.error("Error di fetchExploreOutfits:", error);
+    console.error("Error fetchExploreOutfits:", error);
     throw error;
   }
 };

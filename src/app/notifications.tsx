@@ -1,51 +1,110 @@
+import DateTimePicker, {
+  DateTimePickerEvent,
+} from "@react-native-community/datetimepicker";
 import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-    Platform,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 
-import { useWardrobe } from "../context/WardrobeContext";
+import { Platform } from "react-native";
+import { useAuth } from "../context/AuthContext";
+import { supabase } from "../lib/supabase";
+
+interface SavedOutfit {
+  id: string;
+  name: string;
+  items: {
+    id: string;
+    name: string;
+    category: string;
+    imageUri?: string;
+  }[];
+}
+
+interface EventReminder {
+  id: string;
+  event_name: string;
+  event_date: string;
+  event_time: string | null;
+  event_location: string | null;
+  saved_outfit_id: string | null;
+  outfit_name: string | null;
+  outfit_items: SavedOutfit["items"];
+  notification_id: string | null;
+  reminder_enabled: boolean;
+  status: "upcoming" | "completed" | "cancelled";
+
+  reminder_date: string | null;
+  reminder_time: string | null;
+  reminder_interval_hours: number;
+}
+
+const formatDate = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+};
+
+const formatDisplayDate = (date: string) => {
+  return new Date(`${date}T00:00:00`).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+};
+
+const formatTime = (time: string | null) => {
+  if (!time) return "-";
+  return time.slice(0, 5);
+};
 
 export default function NotificationsScreen() {
+  const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
-  const { wardrobeItems, isLoading } = useWardrobe();
 
   const [eventName, setEventName] = useState("");
-  const [eventDate, setEventDate] = useState("");
-  const [reminderDate, setReminderDate] = useState("");
-  const [reminderTime, setReminderTime] = useState("");
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [eventDate, setEventDate] = useState(new Date());
+  const [eventTime, setEventTime] = useState(new Date());
+  const [eventLocation, setEventLocation] = useState("");
 
-  const [notificationId, setNotificationId] = useState<string | null>(null);
-  const [status, setStatus] = useState("");
+  const [reminderDate, setReminderDate] = useState(new Date());
+  const [reminderTime, setReminderTime] = useState(new Date());
+  const [reminderIntervalHours, setReminderIntervalHours] = useState("4");
 
-  const selectedItems = wardrobeItems.filter((item) =>
-    selectedItemIds.includes(item.id),
+  const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
+  const [selectedOutfit, setSelectedOutfit] = useState<SavedOutfit | null>(
+    null,
   );
 
-  const toggleOutfitItem = (id: string) => {
-    setSelectedItemIds((prev) =>
-      prev.includes(id)
-        ? prev.filter((itemId) => itemId !== id)
-        : [...prev, id],
-    );
-  };
+  const [events, setEvents] = useState<EventReminder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
-  const hasTop = selectedItems.some((item) => item.category === "Tops");
+  const [pickerMode, setPickerMode] = useState<
+    "date" | "time" | "reminderDate" | "reminderTime" | null
+  >(null);
+  const [showForm, setShowForm] = useState(false);
 
-  const hasBottom = selectedItems.some((item) => item.category === "Bottoms");
+  const [status, setStatus] = useState("");
 
   // Meminta izin notifikasi
   const requestPermission = async () => {
     if (Platform.OS === "web") {
-      setStatus("Silakan uji notifikasi melalui iPhone.");
+      Alert.alert(
+        "Perangkat Tidak Didukung",
+        "Silakan gunakan aplikasi FitMatch di perangkat Android atau iPhone.",
+      );
       return false;
     }
 
@@ -67,14 +126,397 @@ export default function NotificationsScreen() {
     }
 
     if (finalStatus !== "granted") {
-      setStatus("Izin notifikasi belum diberikan.");
+      Alert.alert(
+        "Izin Ditolak",
+        "Aktifkan izin notifikasi agar pengingat acara dapat berfungsi.",
+      );
       return false;
     }
+
+    // Daftarkan tombol aksi notifikasi
+    await Notifications.setNotificationCategoryAsync("FITMATCH_EVENT", [
+      {
+        identifier: "CONTINUE_REMINDER",
+        buttonTitle: "Lanjutkan",
+        options: {
+          opensAppToForeground: true,
+        },
+      },
+      {
+        identifier: "STOP_REMINDER",
+        buttonTitle: "Hentikan",
+        options: {
+          opensAppToForeground: true,
+          isDestructive: true,
+        },
+      },
+    ]);
 
     return true;
   };
 
-  // Local notification langsung
+  // Mengambil outfit tersimpan dari Supabase
+  const fetchSavedOutfits = useCallback(async () => {
+    if (!user?.id) return;
+
+    const { data, error } = await supabase
+      .from("saved_outfits")
+      .select("id,name,items")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    setSavedOutfits((data || []) as SavedOutfit[]);
+  }, [user?.id]);
+
+  // Mengambil daftar acara
+  const fetchEvents = useCallback(async () => {
+    if (!user?.id) return;
+
+    const { data, error } = await supabase
+      .from("event_reminders")
+      .select("*")
+      .eq("user_id", user.id)
+      .eq("status", "upcoming")
+      .order("event_date", { ascending: true });
+
+    if (error) throw error;
+
+    setEvents((data || []) as EventReminder[]);
+  }, [user?.id]);
+
+  const loadData = useCallback(async () => {
+    try {
+      setLoading(true);
+      await Promise.all([fetchSavedOutfits(), fetchEvents()]);
+    } catch (error: any) {
+      console.error("Gagal memuat data:", error);
+      setStatus(error.message || "Gagal memuat data.");
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchSavedOutfits, fetchEvents]);
+
+  useEffect(() => {
+    if (authLoading) return;
+
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+
+    loadData();
+  }, [authLoading, user?.id, loadData]);
+
+  // Menentukan waktu pengingat otomatis
+  const getReminderDate = (eventDateValue: Date, eventTimeValue: Date) => {
+    const eventStart = new Date(eventDateValue);
+    eventStart.setHours(
+      eventTimeValue.getHours(),
+      eventTimeValue.getMinutes(),
+      0,
+      0,
+    );
+
+    const now = new Date();
+
+    if (eventStart <= now) {
+      throw new Error("Tanggal dan jam acara harus berada di masa depan.");
+    }
+
+    // Default: satu hari sebelum acara pukul 19.00
+    const reminder = new Date(eventDateValue);
+    reminder.setDate(reminder.getDate() - 1);
+    reminder.setHours(19, 0, 0, 0);
+
+    // Jika waktu H-1 sudah lewat, pindahkan ke hari acara pukul 08.00
+    if (reminder <= now) {
+      reminder.setTime(eventDateValue.getTime());
+      reminder.setHours(8, 0, 0, 0);
+    }
+
+    // Jika pengingat pagi melewati jam acara, jadwalkan satu jam sebelumnya
+    if (reminder >= eventStart) {
+      reminder.setTime(eventStart.getTime() - 60 * 60 * 1000);
+    }
+
+    if (reminder <= now) {
+      throw new Error(
+        "Acara terlalu dekat untuk dijadwalkan. Pilih waktu acara yang lebih jauh.",
+      );
+    }
+
+    return { reminder, eventStart };
+  };
+
+  const handleDateTimeChange = (
+    event: DateTimePickerEvent,
+    selectedDate?: Date,
+  ) => {
+    if (event.type === "dismissed" || !selectedDate) {
+      setPickerMode(null);
+      return;
+    }
+
+    switch (pickerMode) {
+      case "date":
+        setEventDate(selectedDate);
+        break;
+      case "time":
+        setEventTime(selectedDate);
+        break;
+      case "reminderDate":
+        setReminderDate(selectedDate);
+        break;
+      case "reminderTime":
+        setReminderTime(selectedDate);
+        break;
+    }
+
+    if (Platform.OS === "android") {
+      setPickerMode(null);
+    }
+  };
+
+  // Menyimpan acara dan menjadwalkan notifikasi
+
+  const handleCreateEvent = async () => {
+    if (!user?.id) {
+      Alert.alert("Login Diperlukan", "Silakan login terlebih dahulu.");
+      return;
+    }
+
+    if (!eventName.trim()) {
+      Alert.alert("Nama Acara", "Masukkan nama acara terlebih dahulu.");
+      return;
+    }
+
+    if (!selectedOutfit) {
+      Alert.alert("Outfit", "Pilih outfit yang ingin digunakan.");
+      return;
+    }
+
+    if (!eventLocation.trim()) {
+      Alert.alert("Lokasi", "Masukkan lokasi acara.");
+      return;
+    }
+
+    if (selectedOutfit.items.length === 0) {
+      Alert.alert("Outfit Kosong", "Outfit yang dipilih tidak memiliki item.");
+      return;
+    }
+
+    // Menggabungkan tanggal dan jam acara
+    const eventStart = new Date(eventDate);
+    eventStart.setHours(eventTime.getHours(), eventTime.getMinutes(), 0, 0);
+
+    // Menggabungkan tanggal dan jam pengingat pertama
+    const firstReminder = new Date(reminderDate);
+    firstReminder.setHours(
+      reminderTime.getHours(),
+      reminderTime.getMinutes(),
+      0,
+      0,
+    );
+
+    // Validasi jadwal
+    if (eventStart <= new Date()) {
+      Alert.alert(
+        "Jadwal Tidak Valid",
+        "Tanggal dan jam acara harus berada di masa depan.",
+      );
+      return;
+    }
+
+    if (firstReminder <= new Date()) {
+      Alert.alert(
+        "Jadwal Tidak Valid",
+        "Waktu pengingat pertama harus berada di masa depan.",
+      );
+      return;
+    }
+
+    if (firstReminder >= eventStart) {
+      Alert.alert(
+        "Jadwal Tidak Valid",
+        "Pengingat pertama harus dijadwalkan sebelum acara dimulai.",
+      );
+      return;
+    }
+
+    const interval = Number(reminderIntervalHours);
+
+    if (![1, 2, 3, 4, 6, 12, 24].includes(interval)) {
+      Alert.alert(
+        "Interval Tidak Valid",
+        "Pilih interval pengingat yang tersedia.",
+      );
+      return;
+    }
+
+    let eventId: string | null = null;
+    let notificationId: string | null = null;
+
+    try {
+      setSubmitting(true);
+
+      const permission = await requestPermission();
+      if (!permission) return;
+
+      // Simpan acara terlebih dahulu ke Supabase
+      const { data: insertedEvent, error: insertError } = await supabase
+        .from("event_reminders")
+        .insert({
+          user_id: user.id,
+          event_name: eventName.trim(),
+          event_date: formatDate(eventDate),
+          event_time: `${String(eventTime.getHours()).padStart(2, "0")}:${String(
+            eventTime.getMinutes(),
+          ).padStart(2, "0")}:00`,
+          event_location: eventLocation.trim(),
+
+          saved_outfit_id: selectedOutfit.id,
+          outfit_name: selectedOutfit.name,
+          outfit_items: selectedOutfit.items,
+
+          reminder_date: formatDate(reminderDate),
+          reminder_time: `${String(reminderTime.getHours()).padStart(2, "0")}:${String(
+            reminderTime.getMinutes(),
+          ).padStart(2, "0")}:00`,
+          reminder_interval_hours: Number(reminderIntervalHours),
+
+          reminder_enabled: true,
+          status: "upcoming",
+        })
+        .select("id")
+        .single();
+
+      if (insertError) throw insertError;
+
+      eventId = insertedEvent.id;
+
+      // Jadwalkan notifikasi pertama
+      notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `FitMatch 👕 ${eventName.trim()}`,
+          body: `Waktunya mempersiapkan outfit ${selectedOutfit.name} untuk acaramu!`,
+          sound: true,
+
+          categoryIdentifier: "FITMATCH_EVENT",
+
+          data: {
+            screen: "/notifications",
+            eventId: eventId,
+          },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: firstReminder,
+        },
+      });
+
+      // Simpan ID notifikasi ke Supabase
+      const { error: updateError } = await supabase
+        .from("event_reminders")
+        .update({
+          notification_id: notificationId,
+        })
+        .eq("id", eventId)
+        .eq("user_id", user.id);
+
+      if (updateError) throw updateError;
+
+      // Reset form setelah berhasil
+      setEventName("");
+      setEventLocation("");
+      setSelectedOutfit(null);
+      setEventDate(new Date());
+      setEventTime(new Date());
+      setReminderDate(new Date());
+      setReminderTime(new Date());
+      setReminderIntervalHours("4");
+
+      setShowForm(false);
+      setPickerMode(null);
+      setStatus("Acara dan pengingat berhasil disimpan!");
+
+      await fetchEvents();
+    } catch (error: any) {
+      console.error("Gagal membuat acara:", error);
+
+      // Bersihkan notifikasi jika proses penyimpanan gagal
+      if (notificationId) {
+        await Notifications.cancelScheduledNotificationAsync(
+          notificationId,
+        ).catch(console.error);
+      }
+
+      // Hapus data acara jika proses berikutnya gagal
+      if (eventId) {
+        await supabase
+          .from("event_reminders")
+          .delete()
+          .eq("id", eventId)
+          .eq("user_id", user.id);
+      }
+
+      Alert.alert(
+        "Gagal Menyimpan",
+        error.message || "Terjadi kesalahan saat menyimpan acara.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Membatalkan pengingat untuk satu acara
+  const handleCancelReminder = async (event: EventReminder) => {
+    Alert.alert(
+      "Batalkan Pengingat",
+      `Batalkan pengingat untuk "${event.event_name}"?`,
+      [
+        { text: "Tidak", style: "cancel" },
+        {
+          text: "Batalkan",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              if (event.notification_id) {
+                try {
+                  await Notifications.cancelScheduledNotificationAsync(
+                    event.notification_id,
+                  );
+                } catch (error) {
+                  console.log("Notifikasi sudah tidak terjadwal:", error);
+                }
+              }
+
+              const { error } = await supabase
+                .from("event_reminders")
+                .update({
+                  notification_id: null,
+                  reminder_enabled: false,
+                  status: "cancelled",
+                })
+                .eq("id", event.id)
+                .eq("user_id", user?.id);
+
+              if (error) throw error;
+
+              setStatus("Pengingat berhasil dibatalkan.");
+              await fetchEvents();
+            } catch (error: any) {
+              console.error("Gagal membatalkan pengingat:", error);
+              Alert.alert("Gagal", error.message);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  // Tes notifikasi langsung
   const sendInstantNotification = async () => {
     try {
       const permission = await requestPermission();
@@ -89,233 +531,411 @@ export default function NotificationsScreen() {
         trigger: null,
       });
 
-      setStatus("Notifikasi berhasil dikirim!");
+      setStatus("Notifikasi tes berhasil dikirim!");
     } catch (error) {
       console.error(error);
       setStatus("Gagal mengirim notifikasi.");
     }
   };
 
-  // Membuat jadwal Outfit Reminder
-  const scheduleOutfitReminder = async () => {
-    if (!eventName.trim() || !eventDate || !reminderDate || !reminderTime) {
-      setStatus("Lengkapi semua informasi acara dan pengingat.");
-      return;
+  const handlePickerChange = (
+    event: DateTimePickerEvent,
+    selectedDate?: Date,
+  ) => {
+    if (Platform.OS === "android") {
+      setPickerMode(null);
     }
 
-    if (!hasTop || !hasBottom) {
-      setStatus("Pilih minimal satu Tops dan satu Bottoms.");
-      return;
-    }
+    if (event.type === "dismissed" || !selectedDate) return;
 
-    if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(reminderDate) ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(reminderTime)
-    ) {
-      setStatus("Format tanggal YYYY-MM-DD dan jam HH:mm.");
-      return;
-    }
-
-    const [year, month, day] = reminderDate.split("-").map(Number);
-    const [hour, minute] = reminderTime.split(":").map(Number);
-
-    const scheduledDate = new Date(year, month - 1, day, hour, minute, 0);
-
-    // Memastikan tanggal yang dimasukkan benar
-    if (
-      scheduledDate.getFullYear() !== year ||
-      scheduledDate.getMonth() !== month - 1 ||
-      scheduledDate.getDate() !== day
-    ) {
-      setStatus("Tanggal pengingat tidak valid.");
-      return;
-    }
-
-    if (scheduledDate.getTime() <= Date.now()) {
-      setStatus("Waktu pengingat harus berada di masa depan.");
-      return;
-    }
-
-    const [eventYear, eventMonth, eventDay] = eventDate.split("-").map(Number);
-
-    const validEventDate = new Date(eventYear, eventMonth - 1, eventDay);
-
-    if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
-      validEventDate.getFullYear() !== eventYear ||
-      validEventDate.getMonth() !== eventMonth - 1 ||
-      validEventDate.getDate() !== eventDay
-    ) {
-      setStatus("Tanggal acara tidak valid.");
-      return;
-    }
-
-    if (scheduledDate >= validEventDate) {
-      setStatus("Pengingat harus dijadwalkan sebelum tanggal acara.");
-      return;
-    }
-
-    try {
-      const permission = await requestPermission();
-      if (!permission) return;
-
-      const id = await Notifications.scheduleNotificationAsync({
-        content: {
-          title: `FitMatch 👕 ${eventName}`,
-          body: `Siapkan outfit: ${selectedItems
-            .map((item) => item.name)
-            .join(", ")} untuk acaramu!`,
-          sound: true,
-          data: {
-            screen: "/notifications",
-            eventName,
-            outfitIds: selectedItems.map((item) => item.id),
-          },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: scheduledDate,
-        },
-      });
-
-      setNotificationId(id);
-      setStatus("Outfit Reminder berhasil dijadwalkan!");
-    } catch (error) {
-      console.error(error);
-      setStatus("Gagal menjadwalkan Outfit Reminder.");
+    if (pickerMode === "date") {
+      setEventDate(selectedDate);
+    } else {
+      setEventTime(selectedDate);
     }
   };
 
-  // Membatalkan jadwal
-  const cancelNotification = async () => {
-    if (!notificationId) {
-      setStatus("Tidak ada pengingat yang perlu dibatalkan.");
-      return;
-    }
+  if (authLoading || loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#1E3A8A" />
+        <Text style={styles.loadingText}>Memuat Outfit Reminder...</Text>
+      </View>
+    );
+  }
 
-    try {
-      await Notifications.cancelScheduledNotificationAsync(notificationId);
-
-      setNotificationId(null);
-      setStatus("Outfit Reminder berhasil dibatalkan!");
-    } catch (error) {
-      console.error(error);
-      setStatus("Gagal membatalkan pengingat.");
-    }
-  };
+  if (!user) {
+    return (
+      <View style={styles.loadingContainer}>
+        <Text style={styles.emptyText}>Silakan login terlebih dahulu.</Text>
+      </View>
+    );
+  }
 
   return (
-    <ScrollView style={styles.scroll} contentContainerStyle={styles.container}>
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={styles.container}
+      showsVerticalScrollIndicator={false}
+    >
       <Text style={styles.title}>Outfit Reminder 👕</Text>
-
       <Text style={styles.subtitle}>
-        Jadwalkan outfit untuk acara spesialmu.
+        Atur outfit untuk acara spesialmu dan jangan sampai lupa!
       </Text>
 
-      <Text style={styles.sectionTitle}>Informasi Acara</Text>
-
-      <Text style={styles.label}>Nama acara</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="Contoh: Dinner bersama teman"
-        value={eventName}
-        onChangeText={setEventName}
-      />
-
-      <Text style={styles.label}>Tanggal acara</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="YYYY-MM-DD"
-        value={eventDate}
-        onChangeText={setEventDate}
-      />
-
-      <Text style={styles.sectionTitle}>Pilih Outfit</Text>
-
-      {isLoading ? (
-        <Text style={styles.emptyText}>Memuat Wardrobe...</Text>
-      ) : wardrobeItems.length === 0 ? (
-        <Text style={styles.emptyText}>
-          Belum ada pakaian. Tambahkan pakaian melalui Wardrobe terlebih dahulu.
+      <Pressable
+        style={styles.button}
+        onPress={() => {
+          setShowForm((prev) => !prev);
+          setStatus("");
+        }}
+      >
+        <Text style={styles.buttonText}>
+          {showForm ? "Tutup Form" : "+ Tambah Acara"}
         </Text>
-      ) : (
-        ["Tops", "Bottoms", "Outer", "Shoes", "Accessories"].map((category) => {
-          const categoryItems = wardrobeItems.filter(
-            (item) => item.category === category,
-          );
+      </Pressable>
 
-          if (categoryItems.length === 0) return null;
+      {showForm && (
+        <View style={styles.formCard}>
+          <Text style={styles.sectionTitle}>Informasi Acara</Text>
 
-          return (
-            <View key={category} style={{ marginBottom: 18 }}>
-              <Text style={styles.sectionTitle}>{category}</Text>
+          <Text style={styles.label}>Nama Acara</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Contoh: Dinner bersama teman"
+            value={eventName}
+            onChangeText={setEventName}
+          />
 
-              {categoryItems.map((item) => {
-                const isSelected = selectedItemIds.includes(item.id);
+          <Text style={styles.label}>Tanggal Acara</Text>
 
-                return (
-                  <Pressable
-                    key={item.id}
-                    style={[styles.item, isSelected && styles.selectedItem]}
-                    onPress={() => toggleOutfitItem(item.id)}
-                  >
-                    <View style={styles.itemInfo}>
-                      <Text style={styles.itemName}>{item.name}</Text>
-                      <Text style={styles.itemCategory}>{item.category}</Text>
-                    </View>
-
-                    <Text style={styles.check}>{isSelected ? "✓" : "○"}</Text>
-                  </Pressable>
-                );
+          <Pressable
+            style={styles.dateButton}
+            onPress={() => setPickerMode("date")}
+          >
+            <Text style={styles.dateButtonText}>
+              {eventDate.toLocaleDateString("id-ID", {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
               })}
+            </Text>
+            <Text style={styles.dateIcon}>📅</Text>
+          </Pressable>
+
+          {pickerMode === "date" && (
+            <View style={styles.pickerContainer}>
+              <DateTimePicker
+                value={eventDate}
+                mode="date"
+                display="compact"
+                themeVariant="light"
+                accentColor="#243F8B"
+                onChange={handleDateTimeChange}
+                minimumDate={new Date()}
+              />
+
+              <Pressable
+                style={styles.pickerDone}
+                onPress={() => setPickerMode(null)}
+              >
+                <Text style={styles.pickerDoneText}>Selesai</Text>
+              </Pressable>
             </View>
-          );
-        })
+          )}
+
+          <Text style={styles.label}>Jam Acara</Text>
+
+          <Pressable
+            style={styles.dateButton}
+            onPress={() => setPickerMode("time")}
+          >
+            <Text style={styles.dateButtonText}>
+              {eventTime.toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })}
+            </Text>
+            <Text style={styles.dateIcon}>🕒</Text>
+          </Pressable>
+
+          {pickerMode === "time" && (
+            <View style={styles.pickerContainer}>
+              <DateTimePicker
+                value={eventTime}
+                mode="time"
+                display="compact"
+                themeVariant="light"
+                accentColor="#243F8B"
+                onChange={handleDateTimeChange}
+              />
+
+              <Pressable
+                style={styles.pickerDone}
+                onPress={() => setPickerMode(null)}
+              >
+                <Text style={styles.pickerDoneText}>Selesai</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <Text style={styles.label}>Lokasi Acara</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Contoh: Cafe di Malang"
+            value={eventLocation}
+            onChangeText={setEventLocation}
+          />
+
+          <Text style={styles.sectionTitle}>Jadwal Pengingat</Text>
+
+          <Text style={styles.label}>Tanggal Pengingat Pertama</Text>
+
+          <Pressable
+            style={styles.dateButton}
+            onPress={() => setPickerMode("reminderDate")}
+          >
+            <Text style={styles.dateButtonText}>
+              {reminderDate.toLocaleDateString("id-ID", {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+              })}
+            </Text>
+            <Text style={styles.dateIcon}>📅</Text>
+          </Pressable>
+
+          {pickerMode === "reminderDate" && (
+            <View style={styles.pickerContainer}>
+              <DateTimePicker
+                value={reminderDate}
+                mode="date"
+                display="compact"
+                themeVariant="light"
+                accentColor="#243F8B"
+                onChange={handleDateTimeChange}
+                minimumDate={new Date()}
+              />
+
+              <Pressable
+                style={styles.pickerDone}
+                onPress={() => setPickerMode(null)}
+              >
+                <Text style={styles.pickerDoneText}>Selesai</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <Text style={styles.label}>Jam Pengingat Pertama</Text>
+
+          <Pressable
+            style={styles.dateButton}
+            onPress={() => setPickerMode("reminderTime")}
+          >
+            <Text style={styles.dateButtonText}>
+              {reminderTime.toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })}
+            </Text>
+            <Text style={styles.dateIcon}>🕒</Text>
+          </Pressable>
+
+          {pickerMode === "reminderTime" && (
+            <View style={styles.pickerContainer}>
+              <DateTimePicker
+                value={reminderTime}
+                mode="time"
+                display="compact"
+                themeVariant="light"
+                accentColor="#243F8B"
+                onChange={handleDateTimeChange}
+              />
+
+              <Pressable
+                style={styles.pickerDone}
+                onPress={() => setPickerMode(null)}
+              >
+                <Text style={styles.pickerDoneText}>Selesai</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <Text style={styles.label}>Ulangi Pengingat Setiap</Text>
+
+          <View style={styles.intervalRow}>
+            {[1, 2, 3, 4, 6, 12, 24].map((hours) => {
+              const selected = reminderIntervalHours === String(hours);
+
+              return (
+                <Pressable
+                  key={hours}
+                  style={[
+                    styles.intervalOption,
+                    selected && styles.intervalSelected,
+                  ]}
+                  onPress={() => setReminderIntervalHours(String(hours))}
+                >
+                  <Text
+                    style={[
+                      styles.intervalText,
+                      selected && styles.intervalSelectedText,
+                    ]}
+                  >
+                    {hours} jam
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.reminderInfoText}>
+            Pengingat pertama akan muncul pada jadwal yang kamu pilih. Setelah
+            notifikasi muncul, tekan Lanjutkan untuk menjadwalkan pengingat
+            berikutnya.
+          </Text>
+
+          <Text style={styles.sectionTitle}>Pilih Outfit Tersimpan</Text>
+
+          {savedOutfits.length === 0 ? (
+            <Text style={styles.emptyText}>
+              Belum ada outfit tersimpan. Buat dan simpan outfit terlebih dahulu
+              melalui halaman Match.
+            </Text>
+          ) : (
+            savedOutfits.map((outfit) => {
+              const selected = selectedOutfit?.id === outfit.id;
+
+              return (
+                <Pressable
+                  key={outfit.id}
+                  style={[styles.outfitItem, selected && styles.selectedOutfit]}
+                  onPress={() => setSelectedOutfit(selected ? null : outfit)}
+                >
+                  <View style={styles.outfitInfo}>
+                    <Text style={styles.outfitName}>{outfit.name}</Text>
+                    <Text style={styles.outfitDescription}>
+                      {outfit.items?.length || 0} item pakaian
+                    </Text>
+                    <Text style={styles.outfitDescription}>
+                      {outfit.items?.map((item) => item.name).join(", ")}
+                    </Text>
+                  </View>
+                  <Text style={styles.check}>{selected ? "✓" : "○"}</Text>
+                </Pressable>
+              );
+            })
+          )}
+
+          <View style={styles.reminderInfo}>
+            <Text style={styles.reminderInfoTitle}>Pengingat Otomatis</Text>
+            <Text style={styles.reminderInfoText}>
+              Sistem akan mengirim notifikasi H-1 pukul 19.00. Jika waktu
+              tersebut sudah lewat, pengingat akan dijadwalkan pada hari acara
+              pukul 08.00 atau satu jam sebelum acara jika diperlukan.
+            </Text>
+          </View>
+
+          <Pressable
+            style={[styles.button, submitting && styles.disabledButton]}
+            onPress={handleCreateEvent}
+            disabled={submitting}
+          >
+            <Text style={styles.buttonText}>
+              {submitting ? "Menyimpan..." : "Simpan Acara & Pengingat"}
+            </Text>
+          </Pressable>
+        </View>
       )}
 
-      <Text style={styles.sectionTitle}>Jadwalkan Pengingat</Text>
+      <Text style={styles.sectionTitle}>Daftar Acara Saya</Text>
 
-      <Text style={styles.label}>Tanggal pengingat</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="YYYY-MM-DD"
-        value={reminderDate}
-        onChangeText={setReminderDate}
-      />
+      {events.length === 0 ? (
+        <Text style={styles.emptyText}>
+          Belum ada acara. Tekan Tambah Acara untuk membuat pengingat.
+        </Text>
+      ) : (
+        events.map((event) => (
+          <View key={event.id} style={styles.eventCard}>
+            <View style={styles.eventHeader}>
+              <Text style={styles.eventName}>{event.event_name}</Text>
+              <View
+                style={[
+                  styles.statusBadge,
+                  event.status === "cancelled" && styles.cancelledBadge,
+                  event.status === "completed" && styles.completedBadge,
+                ]}
+              >
+                <Text style={styles.statusBadgeText}>
+                  {event.status === "cancelled"
+                    ? "Dibatalkan"
+                    : event.status === "completed"
+                      ? "Selesai"
+                      : "Aktif"}
+                </Text>
+              </View>
+            </View>
 
-      <Text style={styles.label}>Jam pengingat</Text>
-      <TextInput
-        style={styles.input}
-        placeholder="20:00"
-        value={reminderTime}
-        onChangeText={setReminderTime}
-      />
+            <Text style={styles.eventDetail}>
+              📅 {formatDisplayDate(event.event_date)}
+            </Text>
+            <Text style={styles.eventDetail}>
+              🕒 {formatTime(event.event_time)}
+            </Text>
+            <Text style={styles.eventDetail}>
+              📍 {event.event_location || "-"}
+            </Text>
+            <Text style={styles.eventDetail}>
+              👕 {event.outfit_name || "Outfit tidak tersedia"}
+            </Text>
+            {event.reminder_date && (
+              <Text style={styles.eventDetail}>
+                🔔 Pengingat pertama: {formatDisplayDate(event.reminder_date)}
+                {event.reminder_time
+                  ? ` pukul ${formatTime(event.reminder_time)}`
+                  : ""}
+              </Text>
+            )}
 
-      <Pressable style={styles.button} onPress={scheduleOutfitReminder}>
-        <Text style={styles.buttonText}>Jadwalkan Outfit Reminder</Text>
+            <Text style={styles.eventDetail}>
+              🔁 Interval pengingat: {event.reminder_interval_hours} jam
+            </Text>
+
+            {event.outfit_items?.length > 0 && (
+              <Text style={styles.eventItems}>
+                {event.outfit_items.map((item) => item.name).join(", ")}
+              </Text>
+            )}
+
+            {event.reminder_enabled && event.status === "upcoming" ? (
+              <Pressable
+                style={styles.cancelButton}
+                onPress={() => handleCancelReminder(event)}
+              >
+                <Text style={styles.buttonText}>Batalkan Pengingat</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.cancelledText}>Pengingat tidak aktif.</Text>
+            )}
+          </View>
+        ))
+      )}
+
+      <Pressable style={styles.refreshButton} onPress={loadData}>
+        <Text style={styles.refreshText}>↻ Muat Ulang Data</Text>
       </Pressable>
 
-      <Pressable style={styles.cancelButton} onPress={cancelNotification}>
-        <Text style={styles.buttonText}>Batalkan Pengingat</Text>
-      </Pressable>
-
-      <View style={styles.divider} />
-
-      <Text style={styles.sectionTitle}>Local Notification</Text>
-
-      <Pressable style={styles.button} onPress={() => router.push("/push")}>
-        <Text style={styles.buttonText}>Buka Push Token</Text>
-      </Pressable>
-
-      <Pressable style={styles.testButton} onPress={sendInstantNotification}>
-        <Text style={styles.buttonText}>Kirim Notifikasi Sekarang</Text>
-      </Pressable>
-
-      {status !== "" && <Text style={styles.status}>{status}</Text>}
+      {status !== "" && (
+        <View style={styles.statusCard}>
+          <Text style={styles.statusIcon}>✓</Text>
+          <Text style={styles.statusText}>{status}</Text>
+        </View>
+      )}
 
       <Pressable style={styles.backButton} onPress={() => router.back()}>
-        <Text style={styles.backText}>Kembali</Text>
+        <Text style={styles.backText}>← Kembali</Text>
       </Pressable>
     </ScrollView>
   );
@@ -330,6 +950,16 @@ const styles = StyleSheet.create({
     padding: 24,
     paddingBottom: 50,
   },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    gap: 12,
+  },
+  loadingText: {
+    color: "#64748B",
+  },
   title: {
     fontSize: 28,
     fontWeight: "800",
@@ -339,13 +969,13 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: 14,
     color: "#64748B",
-    marginBottom: 25,
+    marginBottom: 20,
   },
   sectionTitle: {
     fontSize: 18,
     fontWeight: "800",
     color: "#1E3A8A",
-    marginTop: 20,
+    marginTop: 22,
     marginBottom: 12,
   },
   label: {
@@ -353,6 +983,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: "#334155",
     marginBottom: 7,
+    marginTop: 12,
   },
   input: {
     width: "100%",
@@ -360,31 +991,105 @@ const styles = StyleSheet.create({
     borderColor: "#CBD5E1",
     borderRadius: 10,
     padding: 14,
-    marginBottom: 15,
     color: "#1E293B",
+    backgroundColor: "#FFFFFF",
   },
-  item: {
-    flexDirection: "row",
-    justifyContent: "space-between",
+  button: {
+    backgroundColor: "#1E3A8A",
+    padding: 16,
+    borderRadius: 12,
     alignItems: "center",
+    marginTop: 12,
+  },
+  disabledButton: {
+    opacity: 0.6,
+  },
+  buttonText: {
+    color: "#FFFFFF",
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  formCard: {
+    marginTop: 18,
+    padding: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#DBEAFE",
+    backgroundColor: "#F8FAFC",
+  },
+  dateButton: {
+    height: 58,
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 12,
+  },
+
+  dateButtonText: {
+    fontSize: 16,
+    color: "#1E293B",
+    fontWeight: "600",
+  },
+
+  dateIcon: {
+    fontSize: 20,
+  },
+
+  pickerContainer: {
+    backgroundColor: "#F1F5F9",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    padding: 12,
+    marginBottom: 16,
+    alignItems: "center",
+  },
+
+  pickerDone: {
+    backgroundColor: "#243F8B",
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+    borderRadius: 10,
+    alignSelf: "flex-end",
+    marginTop: 8,
+  },
+
+  pickerDoneText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+
+  outfitItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     borderWidth: 1,
     borderColor: "#CBD5E1",
     borderRadius: 10,
-    padding: 15,
+    padding: 14,
     marginBottom: 10,
+    backgroundColor: "#FFFFFF",
   },
-  selectedItem: {
+  selectedOutfit: {
     borderColor: "#1E3A8A",
     backgroundColor: "#EFF6FF",
   },
-  itemInfo: {
+  outfitInfo: {
     flex: 1,
+    paddingRight: 10,
   },
-  itemName: {
-    fontWeight: "700",
+  outfitName: {
     color: "#1E293B",
+    fontWeight: "700",
+    fontSize: 15,
   },
-  itemCategory: {
+  outfitDescription: {
     color: "#64748B",
     fontSize: 12,
     marginTop: 4,
@@ -394,37 +1099,137 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: "800",
   },
+  reminderInfo: {
+    backgroundColor: "#EFF6FF",
+    padding: 14,
+    borderRadius: 10,
+    marginTop: 18,
+  },
+  reminderInfoTitle: {
+    fontWeight: "800",
+    color: "#1E3A8A",
+    marginBottom: 5,
+  },
+  reminderInfoText: {
+    color: "#475569",
+    fontSize: 12,
+    lineHeight: 19,
+  },
   emptyText: {
     color: "#64748B",
     marginBottom: 12,
+    lineHeight: 20,
   },
-  button: {
-    backgroundColor: "#1E3A8A",
+  eventCard: {
     padding: 16,
-    borderRadius: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#DBEAFE",
+    marginBottom: 14,
+    backgroundColor: "#FFFFFF",
+  },
+  eventHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
-    marginTop: 15,
+    marginBottom: 12,
+    gap: 8,
+  },
+  eventName: {
+    flex: 1,
+    fontSize: 17,
+    fontWeight: "800",
+    color: "#1E3A8A",
+  },
+  statusBadge: {
+    backgroundColor: "#DCFCE7",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+  },
+  cancelledBadge: {
+    backgroundColor: "#FEE2E2",
+  },
+  completedBadge: {
+    backgroundColor: "#DBEAFE",
+  },
+  statusBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#334155",
+  },
+  eventDetail: {
+    fontSize: 13,
+    color: "#475569",
+    marginBottom: 7,
+  },
+  eventItems: {
+    color: "#64748B",
+    fontSize: 12,
+    marginTop: 2,
+    marginBottom: 10,
   },
   cancelButton: {
     backgroundColor: "#EF4444",
-    padding: 16,
-    borderRadius: 12,
+    padding: 13,
+    borderRadius: 10,
     alignItems: "center",
     marginTop: 12,
+  },
+  cancelledText: {
+    color: "#94A3B8",
+    fontSize: 12,
+    marginTop: 10,
+  },
+  refreshButton: {
+    alignSelf: "center",
+    borderWidth: 1.5,
+    borderColor: "#1E3A8A",
+    paddingVertical: 13,
+    paddingHorizontal: 24,
+    borderRadius: 12,
+    marginTop: 20,
+    backgroundColor: "#FFFFFF",
+  },
+  refreshText: {
+    color: "#1E3A8A",
+    fontWeight: "700",
+    fontSize: 14,
   },
   testButton: {
     backgroundColor: "#475569",
     padding: 16,
     borderRadius: 12,
     alignItems: "center",
+    marginTop: 12,
   },
-  buttonText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
-    textAlign: "center",
+
+  statusCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    padding: 14,
+    borderRadius: 12,
+    marginTop: 18,
+    gap: 10,
   },
+  statusIcon: {
+    color: "#16A34A",
+    fontSize: 20,
+    fontWeight: "800",
+  },
+  statusText: {
+    flex: 1,
+    color: "#166534",
+    fontSize: 13,
+    fontWeight: "600",
+    lineHeight: 19,
+  },
+
   status: {
-    marginTop: 20,
+    marginTop: 16,
     color: "#1E3A8A",
     textAlign: "center",
   },
@@ -434,12 +1239,49 @@ const styles = StyleSheet.create({
     marginTop: 25,
   },
   backButton: {
-    marginTop: 25,
-    padding: 12,
+    backgroundColor: "#1E3A8A",
+    paddingVertical: 15,
+    borderRadius: 12,
     alignItems: "center",
+    marginTop: 25,
+    marginBottom: 15,
   },
+
   backText: {
-    color: "#1E3A8A",
+    color: "#FFFFFF",
     fontWeight: "700",
+    fontSize: 15,
+  },
+
+  intervalRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 12,
+  },
+
+  intervalOption: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+    backgroundColor: "#FFFFFF",
+  },
+
+  intervalSelected: {
+    backgroundColor: "#1E3A8A",
+    borderColor: "#1E3A8A",
+  },
+
+  intervalText: {
+    color: "#334155",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+
+  intervalSelectedText: {
+    color: "#FFFFFF",
   },
 });
